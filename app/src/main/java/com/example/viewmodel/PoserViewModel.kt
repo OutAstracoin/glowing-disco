@@ -1,8 +1,12 @@
 package com.example.viewmodel
 
+import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.engine.ImportedMeshAsset
 import com.example.engine.Math3D
+import com.example.engine.ModelLoader
 import com.example.engine.PickHit
 import com.example.engine.StudioRenderSnapshot
 import com.example.i18n.AppLanguage
@@ -27,12 +31,14 @@ import com.example.model.SceneSnapshot
 import com.example.model.SelectedPart
 import com.example.model.SideMenu
 import com.example.model.Vec3
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import kotlin.math.PI
 import kotlin.math.cos
@@ -74,7 +80,10 @@ data class PoserUiState(
     val isLoadingOverlayVisible: Boolean = true,
     val showComposePlaceholderViewer: Boolean = false,
     val savedStances: List<SavedStance> = emptyList(),
-    val activePoseId: String? = "preset_0"
+    val activePoseId: String? = "preset_0",
+    val importedMeshes: Map<String, ImportedMeshAsset> = emptyMap(),
+    val isImportingModel: Boolean = false,
+    val importError: String? = null
 ) {
     val selectedCharacter: CharacterEntity?
         get() = characters.firstOrNull { it.id == selectedEntityId }
@@ -95,7 +104,8 @@ data class PoserUiState(
         selectedJoint = selectedJoint,
         selectedPart = selectedPart,
         manipulatorMode = manipulatorMode,
-        activeGizmoAxis = activeGizmoAxis
+        activeGizmoAxis = activeGizmoAxis,
+        importedMeshes = importedMeshes
     )
 }
 
@@ -354,6 +364,97 @@ class PoserViewModel : ViewModel() {
                 selectedJoint = null,
                 selectedPart = SelectedPart.MODEL,
                 manipulatorMode = ManipulatorMode.TRANSLATE
+            ).withHistoryMeta()
+        }
+    }
+
+    fun clearImportError() {
+        _uiState.update { it.copy(importError = null) }
+    }
+
+    fun importModelFromUri(context: Context, uri: Uri) {
+        if (_uiState.value.isImportingModel) return
+        val appContext = context.applicationContext
+        _uiState.update { it.copy(isImportingModel = true, importError = null) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                ModelLoader.loadFromUri(appContext, uri)
+            }
+            result.fold(
+                onSuccess = { asset ->
+                    endHistoryBatch()
+                    _uiState.update { cur ->
+                        pushHistory(cur, "Import ${asset.name}")
+                        val offset = (cur.props.size % 5) * 0.55f - 0.6f
+                        val newProp = PropEntity(
+                            id = "prop_${UUID.randomUUID().toString().take(8)}",
+                            type = PropType.CUSTOM_MODEL,
+                            position = Vec3(offset, asset.restingY, 0.45f),
+                            color = PropType.CUSTOM_MODEL.defaultColor,
+                            customMeshId = asset.id,
+                            customName = asset.name
+                        )
+                        cur.copy(
+                            importedMeshes = cur.importedMeshes + (asset.id to asset),
+                            props = cur.props + newProp,
+                            selectedEntityId = newProp.id,
+                            selectedJoint = null,
+                            selectedPart = SelectedPart.MODEL,
+                            manipulatorMode = ManipulatorMode.TRANSLATE,
+                            isImportingModel = false,
+                            importError = null
+                        ).withHistoryMeta()
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isImportingModel = false,
+                            importError = err.message ?: "Failed to parse 3D model file."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun addImportedProp(meshId: String) {
+        endHistoryBatch()
+        _uiState.update { cur ->
+            val asset = cur.importedMeshes[meshId] ?: return@update cur
+            pushHistory(cur, "Place ${asset.name}")
+            val offset = (cur.props.size % 5) * 0.55f - 0.6f
+            val newProp = PropEntity(
+                id = "prop_${UUID.randomUUID().toString().take(8)}",
+                type = PropType.CUSTOM_MODEL,
+                position = Vec3(offset, asset.restingY, 0.45f),
+                color = PropType.CUSTOM_MODEL.defaultColor,
+                customMeshId = asset.id,
+                customName = asset.name
+            )
+            cur.copy(
+                props = cur.props + newProp,
+                selectedEntityId = newProp.id,
+                selectedJoint = null,
+                selectedPart = SelectedPart.MODEL,
+                manipulatorMode = ManipulatorMode.TRANSLATE
+            ).withHistoryMeta()
+        }
+    }
+
+    fun removeImportedAsset(meshId: String) {
+        endHistoryBatch()
+        _uiState.update { cur ->
+            val removedSelected = cur.selectedProp?.customMeshId == meshId
+            if (cur.props.any { it.customMeshId == meshId }) {
+                pushHistory(cur, "Delete Asset")
+            }
+            cur.copy(
+                importedMeshes = cur.importedMeshes - meshId,
+                props = cur.props.filterNot { it.customMeshId == meshId },
+                selectedEntityId = if (removedSelected) null else cur.selectedEntityId,
+                selectedJoint = if (removedSelected) null else cur.selectedJoint,
+                selectedPart = if (removedSelected) SelectedPart.NOTHING else cur.selectedPart
             ).withHistoryMeta()
         }
     }

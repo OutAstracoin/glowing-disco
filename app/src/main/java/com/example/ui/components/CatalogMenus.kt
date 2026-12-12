@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -87,7 +88,8 @@ fun SideMenuHeader(
 fun AddObjectMenuContent(
     strings: StudioStrings,
     onAddCharacter: (CharacterType) -> Unit,
-    onAddProp: (PropType) -> Unit
+    onAddProp: (PropType) -> Unit,
+    onOpenImporter: () -> Unit = {}
 ) {
     var unfoldedSection by remember { mutableIntStateOf(0) } // 0 = Characters, 1 = Geometry, -1 = none
 
@@ -145,6 +147,29 @@ fun AddObjectMenuContent(
                     )
                 }
             }
+        }
+
+        OutlinedButton(
+            onClick = onOpenImporter,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, StudioCyan),
+            modifier = Modifier
+                .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+                .testTag("add_menu_import_model_button")
+        ) {
+            Icon(
+                imageVector = Icons.Filled.UploadFile,
+                contentDescription = strings.importFbxGlb,
+                tint = StudioCyan,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = strings.importFbxGlb,
+                style = MaterialTheme.typography.labelMedium,
+                color = StudioCyan
+            )
         }
     }
 }

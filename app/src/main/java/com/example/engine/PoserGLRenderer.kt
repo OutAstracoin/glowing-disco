@@ -19,6 +19,7 @@ import com.example.model.kelvinToRgb
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.nio.IntBuffer
 import java.nio.ShortBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
@@ -40,7 +41,8 @@ data class StudioRenderSnapshot(
     val selectedJoint: JointId? = null,
     val selectedPart: SelectedPart = SelectedPart.NOTHING,
     val manipulatorMode: ManipulatorMode = ManipulatorMode.ROTATE,
-    val activeGizmoAxis: Int = -1
+    val activeGizmoAxis: Int = -1,
+    val importedMeshes: Map<String, ImportedMeshAsset> = emptyMap()
 )
 
 sealed interface PickHit {
@@ -55,7 +57,8 @@ private class GpuMesh(data: MeshData) {
     val vao: Int
     val vbo: Int
     val ibo: Int
-    val indexCount: Int = data.indices.size
+    private val useIntIndices: Boolean = data.intIndices != null
+    val indexCount: Int = data.intIndices?.size ?: data.indices.size
     val isLines: Boolean = data.isLines
 
     init {
@@ -72,18 +75,28 @@ private class GpuMesh(data: MeshData) {
                 put(data.vertices)
                 position(0)
             }
-        val iBuf: ShortBuffer = ByteBuffer.allocateDirect(data.indices.size * 2)
-            .order(ByteOrder.nativeOrder()).asShortBuffer().apply {
-                put(data.indices)
-                position(0)
-            }
 
         GLES30.glBindVertexArray(vao)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo)
         GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, data.vertices.size * 4, vBuf, GLES30.GL_STATIC_DRAW)
 
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, ibo)
-        GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, data.indices.size * 2, iBuf, GLES30.GL_STATIC_DRAW)
+        val intIdx = data.intIndices
+        if (intIdx != null) {
+            val iBuf: IntBuffer = ByteBuffer.allocateDirect(intIdx.size * 4)
+                .order(ByteOrder.nativeOrder()).asIntBuffer().apply {
+                    put(intIdx)
+                    position(0)
+                }
+            GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, intIdx.size * 4, iBuf, GLES30.GL_STATIC_DRAW)
+        } else {
+            val iBuf: ShortBuffer = ByteBuffer.allocateDirect(data.indices.size * 2)
+                .order(ByteOrder.nativeOrder()).asShortBuffer().apply {
+                    put(data.indices)
+                    position(0)
+                }
+            GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, data.indices.size * 2, iBuf, GLES30.GL_STATIC_DRAW)
+        }
 
         val stride = 6 * 4
         GLES30.glEnableVertexAttribArray(0)
@@ -97,8 +110,14 @@ private class GpuMesh(data: MeshData) {
     fun draw() {
         GLES30.glBindVertexArray(vao)
         val mode = if (isLines) GLES30.GL_LINES else GLES30.GL_TRIANGLES
-        GLES30.glDrawElements(mode, indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
+        val idxType = if (useIntIndices) GLES30.GL_UNSIGNED_INT else GLES30.GL_UNSIGNED_SHORT
+        GLES30.glDrawElements(mode, indexCount, idxType, 0)
         GLES30.glBindVertexArray(0)
+    }
+
+    fun release() {
+        GLES30.glDeleteBuffers(2, intArrayOf(vbo, ibo), 0)
+        GLES30.glDeleteVertexArrays(1, intArrayOf(vao), 0)
     }
 }
 
@@ -126,6 +145,7 @@ class PoserGLRenderer(
 
     private val meshCache = HashMap<RenderMeshKey, GpuMesh>()
     private val hairCache = HashMap<HairStyle, GpuMesh>()
+    private val customMeshCache = HashMap<String, GpuMesh>()
     private var gridMesh: GpuMesh? = null
     private val ringMeshes = arrayOfNulls<GpuMesh>(3)
     private val arrowMeshes = arrayOfNulls<GpuMesh>(3)
@@ -324,15 +344,31 @@ class PoserGLRenderer(
             }
         }
 
+        // Sync dynamically imported GLB/FBX GPU meshes
+        val staleIds = customMeshCache.keys.filter { it !in state.importedMeshes.keys }
+        staleIds.forEach { id ->
+            customMeshCache.remove(id)?.release()
+        }
+
         // Draw Props
         for (prop in state.props) {
             var m = Math3D.identity()
             m = Math3D.translate(m, prop.position.x, prop.position.y, prop.position.z)
             m = Math3D.rotateEulerDeg(m, prop.rotationEuler.x, prop.rotationEuler.y, prop.rotationEuler.z)
             m = Math3D.scale(m, prop.scale.x, prop.scale.y, prop.scale.z)
-            val mesh = meshCache[propMeshKey(prop.type)]
+            val isCustom = prop.type == PropType.CUSTOM_MODEL && prop.customMeshId != null
+            val mesh = if (isCustom) {
+                val meshId = prop.customMeshId!!
+                customMeshCache[meshId] ?: state.importedMeshes[meshId]?.let { asset ->
+                    GpuMesh(asset.meshData).also { customMeshCache[meshId] = it }
+                }
+            } else {
+                meshCache[propMeshKey(prop.type)]
+            }
             val isSel = !state.previewMode && state.selectedEntityId == prop.id && state.selectedPart == SelectedPart.MODEL
+            if (isCustom) GLES30.glDisable(GLES30.GL_CULL_FACE)
             drawMeshLit(mesh, m, prop.color, if (isSel) 1f else 0f)
+            if (isCustom) GLES30.glEnable(GLES30.GL_CULL_FACE)
             if (isSel) {
                 activeGizmoPos = prop.position
                 activeGizmoRotMat = Math3D.rotateEulerDeg(
@@ -477,7 +513,11 @@ class PoserGLRenderer(
             m = Math3D.translate(m, prop.position.x, prop.position.y, prop.position.z)
             m = Math3D.rotateEulerDeg(m, prop.rotationEuler.x, prop.rotationEuler.y, prop.rotationEuler.z)
             m = Math3D.scale(m, prop.scale.x, prop.scale.y, prop.scale.z)
-            val ext = propHalfExtents(prop.type)
+            val ext = if (prop.type == PropType.CUSTOM_MODEL && prop.customMeshId != null) {
+                state.importedMeshes[prop.customMeshId]?.halfExtents ?: propHalfExtents(prop.type)
+            } else {
+                propHalfExtents(prop.type)
+            }
             val t = Math3D.intersectRayOBB(ray, m, ext)
             if (t != null && t < closestT) {
                 closestT = t
@@ -582,6 +622,7 @@ class PoserGLRenderer(
             PropType.SOFA -> RenderMeshKey.SOFA
             PropType.LAMP -> RenderMeshKey.LAMP
             PropType.PEDESTAL -> RenderMeshKey.PEDESTAL
+            PropType.CUSTOM_MODEL -> RenderMeshKey.CUBE
         }
 
         private fun propHalfExtents(type: PropType): Vec3 = when (type) {

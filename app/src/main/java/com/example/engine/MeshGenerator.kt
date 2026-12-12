@@ -8,8 +8,9 @@ import kotlin.math.sqrt
 
 class MeshData(
     val vertices: FloatArray, // interleaved: x, y, z, nx, ny, nz
-    val indices: ShortArray,
-    val isLines: Boolean = false
+    val indices: ShortArray = ShortArray(0),
+    val isLines: Boolean = false,
+    val intIndices: IntArray? = null
 )
 
 object MeshGenerator {

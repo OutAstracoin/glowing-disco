@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material.icons.filled.WbSunny
@@ -111,7 +112,7 @@ fun TopToolbar(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Add group
+        // Add & Import group
         ToolbarGroup {
             ToolButtonItem(
                 icon = Icons.Filled.Add,
@@ -120,6 +121,15 @@ fun TopToolbar(
                 active = uiState.sideMenu == SideMenu.ADD_MENU,
                 testTag = "tool_add_button",
                 onClick = { onToggleMenu(SideMenu.ADD_MENU) }
+            )
+            ToolDivider()
+            ToolButtonItem(
+                icon = Icons.Filled.UploadFile,
+                label = strings.importModel,
+                contentDesc = stringResource(R.string.cd_import_model),
+                active = uiState.sideMenu == SideMenu.IMPORT_MODEL_MENU,
+                testTag = "tool_import_button",
+                onClick = { onToggleMenu(SideMenu.IMPORT_MODEL_MENU) }
             )
         }
 

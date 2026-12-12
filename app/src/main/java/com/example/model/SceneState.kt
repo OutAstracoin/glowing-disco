@@ -96,7 +96,9 @@ data class PropEntity(
     val rotationEuler: Vec3 = Vec3(0f, 0f, 0f),
     val scale: Vec3 = Vec3(1f, 1f, 1f),
     val color: RgbColor = RgbColor(0.78f, 0.82f, 0.88f),
-    val locked: Boolean = false
+    val locked: Boolean = false,
+    val customMeshId: String? = null,
+    val customName: String? = null
 )
 
 data class LightSettings(

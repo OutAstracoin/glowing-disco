@@ -151,7 +151,18 @@ data class StudioStrings(
     val sideLeftView: String,
     val cameraViews: String,
     val cameraZoom: String,
-    val resetCamera: String
+    val resetCamera: String,
+    val importModel: String,
+    val customModel: String,
+    val importFbxGlb: String,
+    val browseModelFile: String,
+    val importingModel: String,
+    val importedLibrary: String,
+    val noImportedModels: String,
+    val addToStage: String,
+    val supportedFormatsHint: String,
+    val verticesShort: String,
+    val trisShort: String
 )
 
 object Localization {
@@ -300,7 +311,18 @@ object Localization {
         sideLeftView = "Side (L)",
         cameraViews = "Preset Views",
         cameraZoom = "Distance",
-        resetCamera = "Reset"
+        resetCamera = "Reset",
+        importModel = "import",
+        customModel = "3D Model",
+        importFbxGlb = "Import FBX / GLB",
+        browseModelFile = "Browse .FBX / .GLB File",
+        importingModel = "Parsing 3D mesh...",
+        importedLibrary = "Imported Models",
+        noImportedModels = "Select a binary .glb or .fbx (binary or ASCII) file from your device to place it on the stage.",
+        addToStage = "Place",
+        supportedFormatsHint = "Supports glTF 2.0 Binary (.glb) & FBX (.fbx)",
+        verticesShort = "verts",
+        trisShort = "tris"
     )
 
     private val zh = StudioStrings(
@@ -448,7 +470,18 @@ object Localization {
         sideLeftView = "侧面 (左)",
         cameraViews = "预设视角",
         cameraZoom = "视距",
-        resetCamera = "重置"
+        resetCamera = "重置",
+        importModel = "导入",
+        customModel = "导入模型",
+        importFbxGlb = "导入 FBX / GLB",
+        browseModelFile = "选择 .FBX / .GLB 文件",
+        importingModel = "正在解析 3D 网格...",
+        importedLibrary = "已导入模型",
+        noImportedModels = "从设备选择 .glb 或 .fbx (二进制/ASCII) 模型文件即可加载到 3D 舞台。",
+        addToStage = "放置",
+        supportedFormatsHint = "支持 glTF 2.0 二进制 (.glb) 与 FBX (.fbx)",
+        verticesShort = "顶点",
+        trisShort = "三角面"
     )
 
     private val ja = StudioStrings(
@@ -596,7 +629,18 @@ object Localization {
         sideLeftView = "側面 (左)",
         cameraViews = "プリセット視点",
         cameraZoom = "距離",
-        resetCamera = "リセット"
+        resetCamera = "リセット",
+        importModel = "読込",
+        customModel = "読込モデル",
+        importFbxGlb = "FBX / GLB 読込",
+        browseModelFile = ".FBX / .GLB を選択",
+        importingModel = "3Dメッシュを解析中...",
+        importedLibrary = "読み込み済みモデル",
+        noImportedModels = "端末内の .glb または .fbx ファイルを選択してステージに配置できます。",
+        addToStage = "配置",
+        supportedFormatsHint = "glTF 2.0 Binary (.glb) / FBX (.fbx) 対応",
+        verticesShort = "頂点",
+        trisShort = "面"
     )
 
     fun forLanguage(lang: AppLanguage): StudioStrings = when (lang) {

@@ -47,7 +47,8 @@ enum class SideMenu {
     BRIGHTNESS_MENU,
     MATERIAL_MENU,
     HAIR_MENU,
-    JOINT_MENU
+    JOINT_MENU,
+    IMPORT_MODEL_MENU
 }
 
 enum class BodyMeshStyle(val key: String) {
@@ -144,7 +145,8 @@ enum class CharacterType(
 
 enum class PropCategory {
     SHAPE,
-    FURNITURE
+    FURNITURE,
+    IMPORTED
 }
 
 enum class PropType(
@@ -169,7 +171,8 @@ enum class PropType(
     TABLE("table_furniture", "", PropCategory.FURNITURE, 0.38f, RgbColor(0.72f, 0.56f, 0.40f)),
     SOFA("sofa_furniture", "", PropCategory.FURNITURE, 0.40f, RgbColor(0.32f, 0.48f, 0.58f)),
     LAMP("lamp_furniture", "", PropCategory.FURNITURE, 0.78f, RgbColor(0.86f, 0.76f, 0.56f)),
-    PEDESTAL("pedestal_furniture", "", PropCategory.FURNITURE, 0.45f, RgbColor(0.82f, 0.80f, 0.76f));
+    PEDESTAL("pedestal_furniture", "", PropCategory.FURNITURE, 0.45f, RgbColor(0.82f, 0.80f, 0.76f)),
+    CUSTOM_MODEL("custom_model", "", PropCategory.IMPORTED, 0.5f, RgbColor(0.80f, 0.84f, 0.90f));
 
     fun label(s: StudioStrings): String = when (this) {
         SPHERE -> s.sphere
@@ -188,6 +191,7 @@ enum class PropType(
         SOFA -> s.sofa
         LAMP -> s.lamp
         PEDESTAL -> s.pedestal
+        CUSTOM_MODEL -> s.customModel
     }
 }
 

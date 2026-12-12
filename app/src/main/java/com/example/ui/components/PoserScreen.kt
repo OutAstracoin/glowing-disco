@@ -218,7 +218,8 @@ fun PoserScreen(
                                 SideMenu.ADD_MENU -> AddObjectMenuContent(
                                     strings = strings,
                                     onAddCharacter = viewModel::addModel,
-                                    onAddProp = viewModel::addProp
+                                    onAddProp = viewModel::addProp,
+                                    onOpenImporter = { viewModel.toggleMenu(SideMenu.IMPORT_MODEL_MENU) }
                                 )
                                 SideMenu.POSE_PRESET_MENU -> PosePresetMenuContent(
                                     strings = strings,
@@ -336,6 +337,14 @@ fun PoserScreen(
                                         onEndHistory = viewModel::endHistoryBatch
                                     )
                                 }
+                                SideMenu.IMPORT_MODEL_MENU -> ImportModelPanel(
+                                    uiState = uiState,
+                                    strings = strings,
+                                    onImportUri = viewModel::importModelFromUri,
+                                    onAddImportedProp = viewModel::addImportedProp,
+                                    onRemoveImportedAsset = viewModel::removeImportedAsset,
+                                    onClearError = viewModel::clearImportError
+                                )
                                 SideMenu.NONE, SideMenu.PROPS_MENU -> Unit
                             }
                         }
@@ -458,7 +467,8 @@ private fun buildStatusLabel(uiState: PoserUiState, strings: com.example.i18n.St
         SelectedPart.NOTHING -> null
         SelectedPart.LIGHT -> "${strings.lightLabel} • $modeLabel"
         SelectedPart.MODEL -> {
-            val name = uiState.selectedProp?.type?.label(strings) ?: return null
+            val prop = uiState.selectedProp ?: return null
+            val name = prop.customName ?: prop.type.label(strings)
             "$name • $modeLabel"
         }
         SelectedPart.SKEL_MODEL -> {
