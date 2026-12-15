@@ -8,6 +8,8 @@ import com.example.engine.ImportedMeshAsset
 import com.example.engine.Math3D
 import com.example.engine.ModelLoader
 import com.example.engine.PickHit
+import com.example.engine.SkeletonBuilder
+import com.example.engine.SkeletonIKSolver
 import com.example.engine.StudioRenderSnapshot
 import com.example.i18n.AppLanguage
 import com.example.model.BodyMeshStyle
@@ -83,7 +85,9 @@ data class PoserUiState(
     val activePoseId: String? = "preset_0",
     val importedMeshes: Map<String, ImportedMeshAsset> = emptyMap(),
     val isImportingModel: Boolean = false,
-    val importError: String? = null
+    val importError: String? = null,
+    val skeletonDragMode: Boolean = false,
+    val activeSkeletonJoint: JointId? = null
 ) {
     val selectedCharacter: CharacterEntity?
         get() = characters.firstOrNull { it.id == selectedEntityId }
@@ -105,7 +109,9 @@ data class PoserUiState(
         selectedPart = selectedPart,
         manipulatorMode = manipulatorMode,
         activeGizmoAxis = activeGizmoAxis,
-        importedMeshes = importedMeshes
+        importedMeshes = importedMeshes,
+        skeletonDragMode = skeletonDragMode,
+        activeSkeletonJoint = activeSkeletonJoint
     )
 }
 
@@ -118,6 +124,7 @@ class PoserViewModel : ViewModel() {
     private val redoStack = ArrayDeque<SceneSnapshot>()
     private var gizmoHistoryCaptured = false
     private var inContinuousBatch = false
+    private var prevSkeletonTargetWorld: Vec3? = null
 
     @Volatile
     private var reportedEngineProgress = 0.1f
@@ -301,7 +308,49 @@ class PoserViewModel : ViewModel() {
                     materialEditBody = hit.part != SelectedPart.HEAD && hit.part != SelectedPart.HAIR
                 )
                 is PickHit.GizmoAxis -> cur.copy(previewMode = exitedPreview)
+                is PickHit.SkeletonHandle -> {
+                    val part = when (hit.jointId) {
+                        JointId.PELVIS -> SelectedPart.SKEL_MODEL
+                        JointId.HEAD -> SelectedPart.HEAD
+                        JointId.L_HAND, JointId.R_HAND -> SelectedPart.HAND
+                        else -> SelectedPart.CONTROL
+                    }
+                    cur.copy(
+                        previewMode = exitedPreview,
+                        sideMenu = SideMenu.NONE,
+                        selectedEntityId = hit.entityId,
+                        selectedJoint = hit.jointId,
+                        selectedPart = part,
+                        handLeftSelected = when (hit.jointId) {
+                            JointId.L_HAND -> true
+                            JointId.R_HAND -> false
+                            else -> cur.handLeftSelected
+                        }
+                    )
+                }
             }
+        }
+    }
+
+    fun toggleSkeletonDragMode() {
+        endHistoryBatch()
+        _uiState.update { cur ->
+            val next = !cur.skeletonDragMode
+            cur.copy(
+                skeletonDragMode = next,
+                activeSkeletonJoint = null,
+                sideMenu = if (next) SideMenu.NONE else cur.sideMenu
+            )
+        }
+    }
+
+    fun setSkeletonDragMode(enabled: Boolean) {
+        endHistoryBatch()
+        _uiState.update { cur ->
+            cur.copy(
+                skeletonDragMode = enabled,
+                activeSkeletonJoint = null
+            )
         }
     }
 
@@ -1191,5 +1240,75 @@ class PoserViewModel : ViewModel() {
                 }
             }
         }
+    }
+
+    fun onSkeletonDragStart(entityId: String, jointId: JointId) {
+        gizmoHistoryCaptured = false
+        prevSkeletonTargetWorld = null
+        val part = when (jointId) {
+            JointId.PELVIS -> SelectedPart.SKEL_MODEL
+            JointId.HEAD -> SelectedPart.HEAD
+            JointId.L_HAND, JointId.R_HAND -> SelectedPart.HAND
+            else -> SelectedPart.CONTROL
+        }
+        _uiState.update { cur ->
+            cur.copy(
+                selectedEntityId = entityId,
+                selectedJoint = jointId,
+                selectedPart = part,
+                activeSkeletonJoint = jointId,
+                sideMenu = SideMenu.NONE,
+                handLeftSelected = when (jointId) {
+                    JointId.L_HAND -> true
+                    JointId.R_HAND -> false
+                    else -> cur.handLeftSelected
+                }
+            )
+        }
+    }
+
+    fun onSkeletonDrag(entityId: String, jointId: JointId, targetWorldPos: Vec3) {
+        val cur = _uiState.value
+        val ch = cur.characters.firstOrNull { it.id == entityId } ?: return
+        if (ch.locked) return
+
+        val built = SkeletonBuilder.buildCharacter(
+            ch = ch,
+            showSportswear = cur.showSportswear,
+            selectedEntityId = cur.selectedEntityId,
+            selectedJoint = cur.selectedJoint,
+            selectedPart = cur.selectedPart
+        )
+
+        if (!gizmoHistoryCaptured) {
+            pushHistory(cur, "IK Drag: ${jointId.label}")
+            gizmoHistoryCaptured = true
+        }
+
+        val prevPos = prevSkeletonTargetWorld
+            ?: built.skeletonHandles.firstOrNull { it.jointId == jointId }?.worldPos
+            ?: targetWorldPos
+
+        val solved = SkeletonIKSolver.solveDrag(
+            ch = ch,
+            built = built,
+            draggedJoint = jointId,
+            targetWorldPos = targetWorldPos,
+            prevWorldPos = prevPos
+        )
+        prevSkeletonTargetWorld = targetWorldPos
+
+        _uiState.update { s ->
+            s.copy(
+                activePoseId = null,
+                characters = s.characters.map { if (it.id == entityId) solved else it }
+            ).withHistoryMeta()
+        }
+    }
+
+    fun onSkeletonDragEnd() {
+        gizmoHistoryCaptured = false
+        prevSkeletonTargetWorld = null
+        _uiState.update { it.copy(activeSkeletonJoint = null) }
     }
 }

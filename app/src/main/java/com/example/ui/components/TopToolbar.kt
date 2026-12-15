@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Videocam
@@ -100,6 +101,7 @@ fun TopToolbar(
     onDuplicate: () -> Unit,
     onRemove: () -> Unit,
     onTogglePlaceholder3D: () -> Unit,
+    onToggleSkeletonDrag: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isLocked = uiState.selectedCharacter?.locked == true || uiState.selectedProp?.locked == true
@@ -280,6 +282,15 @@ fun TopToolbar(
 
         // Quick Poses, Body Shapes, Hands, Props & Scene Lighting direct studio shortcuts
         ToolbarGroup {
+            ToolButtonItem(
+                icon = Icons.Filled.Timeline,
+                label = strings.skeletonDrag,
+                contentDesc = stringResource(R.string.cd_skeleton_drag),
+                active = uiState.skeletonDragMode,
+                testTag = "tool_skeleton_drag_button",
+                onClick = onToggleSkeletonDrag
+            )
+            ToolDivider()
             ToolButtonItem(
                 icon = Icons.Filled.AccessibilityNew,
                 label = strings.preset,

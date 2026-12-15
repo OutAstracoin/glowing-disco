@@ -42,11 +42,14 @@ data class StudioRenderSnapshot(
     val selectedPart: SelectedPart = SelectedPart.NOTHING,
     val manipulatorMode: ManipulatorMode = ManipulatorMode.ROTATE,
     val activeGizmoAxis: Int = -1,
-    val importedMeshes: Map<String, ImportedMeshAsset> = emptyMap()
+    val importedMeshes: Map<String, ImportedMeshAsset> = emptyMap(),
+    val skeletonDragMode: Boolean = false,
+    val activeSkeletonJoint: JointId? = null
 )
 
 sealed interface PickHit {
     data class GizmoAxis(val axis: Int) : PickHit
+    data class SkeletonHandle(val entityId: String, val jointId: JointId, val worldPos: Vec3) : PickHit
     data object Light : PickHit
     data class CharacterPart(val entityId: String, val part: SelectedPart, val jointId: JointId?) : PickHit
     data class Prop(val entityId: String) : PickHit
@@ -149,6 +152,10 @@ class PoserGLRenderer(
     private var gridMesh: GpuMesh? = null
     private val ringMeshes = arrayOfNulls<GpuMesh>(3)
     private val arrowMeshes = arrayOfNulls<GpuMesh>(3)
+    private var skeletonLineVao = 0
+    private var skeletonLineVbo = 0
+    private val skeletonLineBuf: FloatBuffer = ByteBuffer.allocateDirect(256 * 6 * 4)
+        .order(ByteOrder.nativeOrder()).asFloatBuffer()
 
     // Uniforms
     private var uMvpLoc = 0
@@ -221,6 +228,22 @@ class PoserGLRenderer(
         val vaos = IntArray(1)
         GLES30.glGenVertexArrays(1, vaos, 0)
         skyVao = vaos[0]
+
+        val skelVaos = IntArray(1)
+        val skelVbos = IntArray(1)
+        GLES30.glGenVertexArrays(1, skelVaos, 0)
+        GLES30.glGenBuffers(1, skelVbos, 0)
+        skeletonLineVao = skelVaos[0]
+        skeletonLineVbo = skelVbos[0]
+        GLES30.glBindVertexArray(skeletonLineVao)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, skeletonLineVbo)
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, 256 * 6 * 4, null, GLES30.GL_DYNAMIC_DRAW)
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 6 * 4, 0)
+        GLES30.glEnableVertexAttribArray(1)
+        GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 6 * 4, 3 * 4)
+        GLES30.glBindVertexArray(0)
+
         onInitProgress(1.0f)
     }
 
@@ -292,6 +315,7 @@ class PoserGLRenderer(
         // Draw Characters
         var activeGizmoPos: Vec3? = null
         var activeGizmoRotMat: FloatArray? = null
+        val builtCharacters = ArrayList<Pair<CharacterEntity, BuiltCharacterScene>>(state.characters.size)
 
         for (ch in state.characters) {
             val built = SkeletonBuilder.buildCharacter(
@@ -301,6 +325,7 @@ class PoserGLRenderer(
                 selectedJoint = state.selectedJoint,
                 selectedPart = state.selectedPart
             )
+            builtCharacters.add(ch to built)
             for (item in built.renderItems) {
                 val mesh = if (item.hairStyle != null) {
                     hairCache[item.hairStyle]
@@ -314,7 +339,7 @@ class PoserGLRenderer(
                     highlight = if (!state.previewMode && item.isHighlighted) 1f else 0f
                 )
             }
-            if (!state.previewMode && state.selectedEntityId == ch.id) {
+            if (!state.previewMode && !state.skeletonDragMode && state.selectedEntityId == ch.id) {
                 when (state.selectedPart) {
                     SelectedPart.SKEL_MODEL -> {
                         activeGizmoPos = ch.position + Vec3(0f, 0.9f * ch.scale, 0f)
@@ -400,6 +425,11 @@ class PoserGLRenderer(
             }
         }
 
+        // Draw X-Ray Skeleton Drag Rig Overlay (when Skeleton Drag Mode is active)
+        if (!state.previewMode && state.skeletonDragMode && builtCharacters.isNotEmpty()) {
+            drawSkeletonOverlay(state, builtCharacters)
+        }
+
         // Draw Active 3D Transform Gizmo on top (depth test disabled for clean studio visibility)
         if (!state.previewMode && activeGizmoPos != null && activeGizmoRotMat != null) {
             GLES30.glDisable(GLES30.GL_DEPTH_TEST)
@@ -417,6 +447,91 @@ class PoserGLRenderer(
             }
             GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         }
+    }
+
+    private fun drawSkeletonOverlay(
+        state: StudioRenderSnapshot,
+        builtCharacters: List<Pair<CharacterEntity, BuiltCharacterScene>>
+    ) {
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        GLES30.glLineWidth(5.0f)
+
+        val distScale = (state.camera.distance / 3.8f).coerceIn(0.8f, 1.45f)
+        val sphereMesh = meshCache[RenderMeshKey.SPHERE]
+
+        for ((ch, built) in builtCharacters) {
+            // 1. Draw connected skeleton bone lines
+            val maxVerts = 256
+            skeletonLineBuf.clear()
+            var vertCount = 0
+            for ((a, b) in built.skeletonBoneSegments) {
+                if (vertCount + 2 > maxVerts) break
+                skeletonLineBuf.put(a.x); skeletonLineBuf.put(a.y); skeletonLineBuf.put(a.z)
+                skeletonLineBuf.put(0f); skeletonLineBuf.put(1f); skeletonLineBuf.put(0f)
+                skeletonLineBuf.put(b.x); skeletonLineBuf.put(b.y); skeletonLineBuf.put(b.z)
+                skeletonLineBuf.put(0f); skeletonLineBuf.put(1f); skeletonLineBuf.put(0f)
+                vertCount += 2
+            }
+            if (vertCount > 0) {
+                skeletonLineBuf.position(0)
+                GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, skeletonLineVbo)
+                GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, vertCount * 6 * 4, skeletonLineBuf)
+
+                val lineColor = if (ch.locked) {
+                    RgbColor(0.55f, 0.45f, 0.25f)
+                } else if (state.selectedEntityId == ch.id) {
+                    RgbColor(0.28f, 0.88f, 0.98f)
+                } else {
+                    RgbColor(0.65f, 0.75f, 0.88f)
+                }
+                val id = Math3D.identity()
+                Matrix.multiplyMM(mvpMatrix, 0, viewProjMatrix, 0, id, 0)
+                GLES30.glUniformMatrix4fv(uMvpLoc, 1, false, mvpMatrix, 0)
+                GLES30.glUniformMatrix4fv(uModelLoc, 1, false, id, 0)
+                GLES30.glUniform3f(uColorLoc, lineColor.r, lineColor.g, lineColor.b)
+                GLES30.glUniform1f(uUnlitLoc, 1f)
+                GLES30.glUniform1f(uHighlightLoc, 0f)
+                GLES30.glBindVertexArray(skeletonLineVao)
+                GLES30.glDrawArrays(GLES30.GL_LINES, 0, vertCount)
+                GLES30.glBindVertexArray(0)
+            }
+
+            // 2. Draw draggable joint spheres
+            for (handle in built.skeletonHandles) {
+                val isDragging = state.selectedEntityId == handle.entityId &&
+                    state.activeSkeletonJoint == handle.jointId
+                val isSelected = state.selectedEntityId == handle.entityId &&
+                    state.selectedJoint == handle.jointId
+
+                val r = handle.radius * distScale * when {
+                    isDragging -> 1.42f
+                    isSelected -> 1.22f
+                    else -> 1.0f
+                }
+
+                // Dark crisp outer rim sphere so handles stand out against bright backgrounds
+                var rimM = Math3D.translate(Math3D.identity(), handle.worldPos.x, handle.worldPos.y, handle.worldPos.z)
+                rimM = Math3D.scale(rimM, r * 2.35f, r * 2.35f, r * 2.35f)
+                drawMeshUnlit(sphereMesh, rimM, RgbColor(0.06f, 0.08f, 0.12f))
+
+                val col = when {
+                    ch.locked -> RgbColor(0.62f, 0.48f, 0.26f)
+                    isDragging -> RgbColor(1.00f, 0.95f, 0.30f)
+                    isSelected -> RgbColor(0.98f, 0.78f, 0.24f)
+                    handle.jointId == JointId.PELVIS -> RgbColor(0.22f, 0.92f, 0.64f)
+                    handle.jointId.name.startsWith("L_") -> RgbColor(0.22f, 0.80f, 0.98f)
+                    handle.jointId.name.startsWith("R_") -> RgbColor(0.58f, 0.64f, 0.98f)
+                    else -> RgbColor(0.98f, 0.58f, 0.40f)
+                }
+
+                var m = Math3D.translate(Math3D.identity(), handle.worldPos.x, handle.worldPos.y, handle.worldPos.z)
+                m = Math3D.scale(m, r * 2f, r * 2f, r * 2f)
+                drawMeshUnlit(sphereMesh, m, col)
+            }
+        }
+
+        GLES30.glLineWidth(2.0f)
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
     }
 
     private fun drawMeshLit(mesh: GpuMesh?, model: FloatArray, color: RgbColor, highlight: Float) {
@@ -446,8 +561,31 @@ class PoserGLRenderer(
         val ray = Math3D.screenToRay(screenX, screenY, viewWidth.toFloat(), viewHeight.toFloat(), lastViewProj)
             ?: return PickHit.Nothing
 
+        // 0. Check Skeleton Drag Handles first when Skeleton Drag Mode is active
+        if (includeGizmo && !state.previewMode && state.skeletonDragMode) {
+            var bestHandle: PickHit.SkeletonHandle? = null
+            var bestHandleT = Float.MAX_VALUE
+            val zoomScale = (state.camera.distance / 3.8f).coerceIn(0.75f, 1.8f)
+            for (ch in state.characters) {
+                val built = SkeletonBuilder.buildCharacter(
+                    ch, state.showSportswear, state.selectedEntityId, state.selectedJoint, state.selectedPart
+                )
+                for (handle in built.skeletonHandles) {
+                    val hitRadius = maxOf(handle.radius * 2.4f, 0.085f) * zoomScale
+                    val t = Math3D.intersectRaySphere(ray, handle.worldPos, hitRadius)
+                    if (t != null && t < bestHandleT) {
+                        bestHandleT = t
+                        bestHandle = PickHit.SkeletonHandle(handle.entityId, handle.jointId, handle.worldPos)
+                    }
+                }
+            }
+            if (bestHandle != null) {
+                return bestHandle
+            }
+        }
+
         // 1. Check active Gizmo first if requested
-        if (includeGizmo && !state.previewMode && state.selectedPart != SelectedPart.NOTHING) {
+        if (includeGizmo && !state.previewMode && !state.skeletonDragMode && state.selectedPart != SelectedPart.NOTHING) {
             val gizmoOrigin = resolveSelectedGizmoOrigin(state)
             if (gizmoOrigin != null) {
                 val (pos, rotMat) = gizmoOrigin
@@ -530,6 +668,27 @@ class PoserGLRenderer(
 
     fun getLastViewProj(): FloatArray = lastViewProj
     fun getViewSize(): Pair<Float, Float> = viewWidth.toFloat() to viewHeight.toFloat()
+
+    fun getCameraForward(): Vec3 {
+        val cam = snapshot.camera
+        val camPos = computeCameraPosition(cam)
+        return (cam.target - camPos).normalized()
+    }
+
+    fun projectScreenToPlane(
+        screenX: Float,
+        screenY: Float,
+        planePoint: Vec3,
+        planeNormal: Vec3
+    ): Vec3? {
+        val ray = Math3D.screenToRay(screenX, screenY, viewWidth.toFloat(), viewHeight.toFloat(), lastViewProj)
+            ?: return null
+        val denom = ray.dir.dot(planeNormal)
+        if (kotlin.math.abs(denom) < 1e-4f) return null
+        val t = (planePoint - ray.origin).dot(planeNormal) / denom
+        if (t < 0.01f || t > 120f) return null
+        return ray.origin + ray.dir * t
+    }
 
     fun screenToGround(screenX: Float, screenY: Float): Vec3 {
         val ray = Math3D.screenToRay(screenX, screenY, viewWidth.toFloat(), viewHeight.toFloat(), lastViewProj)

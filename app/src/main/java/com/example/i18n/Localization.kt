@@ -162,7 +162,11 @@ data class StudioStrings(
     val addToStage: String,
     val supportedFormatsHint: String,
     val verticesShort: String,
-    val trisShort: String
+    val trisShort: String,
+    val skeletonDrag: String,
+    val skeletonDragTitle: String,
+    val skeletonDragHint: String,
+    val exitDrag: String
 )
 
 object Localization {
@@ -322,7 +326,11 @@ object Localization {
         addToStage = "Place",
         supportedFormatsHint = "Supports glTF 2.0 Binary (.glb) & FBX (.fbx)",
         verticesShort = "verts",
-        trisShort = "tris"
+        trisShort = "tris",
+        skeletonDrag = "skeleton",
+        skeletonDragTitle = "Skeleton Drag (IK)",
+        skeletonDragHint = "Drag any joint sphere to pose",
+        exitDrag = "Done"
     )
 
     private val zh = StudioStrings(
@@ -481,7 +489,11 @@ object Localization {
         addToStage = "放置",
         supportedFormatsHint = "支持 glTF 2.0 二进制 (.glb) 与 FBX (.fbx)",
         verticesShort = "顶点",
-        trisShort = "三角面"
+        trisShort = "三角面",
+        skeletonDrag = "骨骼拖拽",
+        skeletonDragTitle = "骨骼拖拽 (IK)",
+        skeletonDragHint = "直接拖动任意关节点摆姿势",
+        exitDrag = "完成"
     )
 
     private val ja = StudioStrings(
@@ -640,7 +652,11 @@ object Localization {
         addToStage = "配置",
         supportedFormatsHint = "glTF 2.0 Binary (.glb) / FBX (.fbx) 対応",
         verticesShort = "頂点",
-        trisShort = "面"
+        trisShort = "面",
+        skeletonDrag = "ボーン",
+        skeletonDragTitle = "スケルトンドラッグ (IK)",
+        skeletonDragHint = "関節ポイントをドラッグしてポーズ",
+        exitDrag = "完了"
     )
 
     fun forLanguage(lang: AppLanguage): StudioStrings = when (lang) {

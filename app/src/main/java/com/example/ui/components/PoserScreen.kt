@@ -27,9 +27,13 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -76,13 +80,15 @@ fun PoserScreen(
     var activePropDrag by remember { mutableStateOf<PropDragSession?>(null) }
     var propsDrawerTopY by remember { mutableFloatStateOf(Float.MAX_VALUE) }
 
-    BackHandler(enabled = uiState.showComposePlaceholderViewer || uiState.previewMode || uiState.sideMenu != SideMenu.NONE) {
+    BackHandler(enabled = uiState.showComposePlaceholderViewer || uiState.previewMode || uiState.sideMenu != SideMenu.NONE || uiState.skeletonDragMode) {
         if (uiState.showComposePlaceholderViewer) {
             viewModel.closeComposePlaceholderViewer()
         } else if (uiState.previewMode) {
             viewModel.disablePreviewMode()
         } else if (uiState.sideMenu != SideMenu.NONE) {
             viewModel.closeSideMenu()
+        } else if (uiState.skeletonDragMode) {
+            viewModel.setSkeletonDragMode(false)
         }
     }
 
@@ -99,7 +105,10 @@ fun PoserScreen(
             onPanCamera = viewModel::panCamera,
             onGizmoDragStart = viewModel::onGizmoDragStart,
             onGizmoDrag = viewModel::onGizmoDrag,
-            onGizmoDragEnd = viewModel::onGizmoDragEnd
+            onGizmoDragEnd = viewModel::onGizmoDragEnd,
+            onSkeletonDragStart = viewModel::onSkeletonDragStart,
+            onSkeletonDrag = viewModel::onSkeletonDrag,
+            onSkeletonDragEnd = viewModel::onSkeletonDragEnd
         )
 
         // Top Floating Studio Toolbar (hidden in Preview Mode)
@@ -131,8 +140,89 @@ fun PoserScreen(
                     onToggleManipulator = viewModel::toggleManipulatorMode,
                     onDuplicate = viewModel::duplicateSelected,
                     onRemove = viewModel::removeSelected,
-                    onTogglePlaceholder3D = viewModel::toggleComposePlaceholderViewer
+                    onTogglePlaceholder3D = viewModel::toggleComposePlaceholderViewer,
+                    onToggleSkeletonDrag = viewModel::toggleSkeletonDragMode
                 )
+
+                // Skeleton Drag Mode floating HUD strip
+                AnimatedVisibility(
+                    visible = uiState.skeletonDragMode && uiState.sideMenu == SideMenu.NONE,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Surface(
+                        color = StudioSurface,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, StudioCyan),
+                        modifier = Modifier
+                            .widthIn(max = 520.dp)
+                            .testTag("skeleton_drag_hud")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Timeline,
+                                contentDescription = stringResource(R.string.cd_skeleton_drag),
+                                tint = StudioCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = strings.skeletonDragTitle,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = StudioCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val activeJointName = (uiState.activeSkeletonJoint ?: uiState.selectedJoint)?.label
+                                val hintText = if (activeJointName != null && uiState.activeSkeletonJoint != null) {
+                                    activeJointName
+                                } else {
+                                    strings.skeletonDragHint
+                                }
+                                Text(
+                                    text = hintText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = viewModel::resetAllJoints,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("skeleton_drag_reset_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = strings.resetPose,
+                                    tint = TextPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.setSkeletonDragMode(false) },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, StudioCyan),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioCyan),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("skeleton_drag_done_button")
+                            ) {
+                                Text(
+                                    text = strings.exitDrag,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StudioCyan
+                                )
+                            }
+                        }
+                    }
+                }
 
                 // Floating Left Side Menu Panel
                 AnimatedVisibility(

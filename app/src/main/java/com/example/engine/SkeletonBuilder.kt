@@ -57,13 +57,22 @@ data class JointGizmoTransform(
     val worldPos: Vec3
 )
 
+data class SkeletonHandleNode(
+    val entityId: String,
+    val jointId: JointId,
+    val worldPos: Vec3,
+    val radius: Float
+)
+
 data class BuiltCharacterScene(
     val renderItems: List<RenderItem>,
     val pickVolumes: List<PickBoneVolume>,
     val jointTransforms: Map<JointId, FloatArray>,
     val headCenter: Vec3,
     val leftHandCenter: Vec3,
-    val rightHandCenter: Vec3
+    val rightHandCenter: Vec3,
+    val skeletonHandles: List<SkeletonHandleNode>,
+    val skeletonBoneSegments: List<Pair<Vec3, Vec3>>
 )
 
 object SkeletonBuilder {
@@ -329,13 +338,58 @@ object SkeletonBuilder {
         buildLeg(true)
         buildLeg(false)
 
+        val handles = ArrayList<SkeletonHandleNode>(16)
+        val bones = ArrayList<Pair<Vec3, Vec3>>(16)
+
+        fun jPos(id: JointId): Vec3? = jointMats[id]?.let { Math3D.transformPoint(it, Vec3()) }
+
+        val pPelvis = jPos(JointId.PELVIS)
+        val pSpine = jPos(JointId.SPINE)
+        val pChest = jPos(JointId.CHEST)
+        val pNeck = jPos(JointId.NECK)
+        val pHead = headCenter
+
+        if (pPelvis != null) handles.add(SkeletonHandleNode(ch.id, JointId.PELVIS, pPelvis, 0.044f * ch.scale))
+        if (pSpine != null) handles.add(SkeletonHandleNode(ch.id, JointId.SPINE, pSpine, 0.036f * ch.scale))
+        if (pChest != null) handles.add(SkeletonHandleNode(ch.id, JointId.CHEST, pChest, 0.040f * ch.scale))
+        handles.add(SkeletonHandleNode(ch.id, JointId.HEAD, pHead, 0.044f * ch.scale))
+
+        if (pPelvis != null && pSpine != null) bones.add(pPelvis to pSpine)
+        if (pSpine != null && pChest != null) bones.add(pSpine to pChest)
+        if (pChest != null && pNeck != null) bones.add(pChest to pNeck)
+        if (pNeck != null) bones.add(pNeck to pHead)
+
+        fun collectLimb(rootJ: JointId, midJ: JointId, endJ: JointId, parentTorso: Vec3?, shoulderJ: JointId? = null) {
+            val pShoulder = shoulderJ?.let { jPos(it) }
+            val pRoot = jPos(rootJ)
+            val pMid = jPos(midJ)
+            val pEnd = jPos(endJ)
+            if (pShoulder != null) {
+                handles.add(SkeletonHandleNode(ch.id, shoulderJ, pShoulder, 0.030f * ch.scale))
+                if (parentTorso != null) bones.add(parentTorso to pShoulder)
+            } else if (parentTorso != null && pRoot != null) {
+                bones.add(parentTorso to pRoot)
+            }
+            if (pRoot != null && pMid != null) bones.add(pRoot to pMid)
+            if (pMid != null && pEnd != null) bones.add(pMid to pEnd)
+            if (pMid != null) handles.add(SkeletonHandleNode(ch.id, midJ, pMid, 0.036f * ch.scale))
+            if (pEnd != null) handles.add(SkeletonHandleNode(ch.id, endJ, pEnd, 0.044f * ch.scale))
+        }
+
+        collectLimb(JointId.L_UPPER_ARM, JointId.L_FOREARM, JointId.L_HAND, pChest, JointId.L_SHOULDER)
+        collectLimb(JointId.R_UPPER_ARM, JointId.R_FOREARM, JointId.R_HAND, pChest, JointId.R_SHOULDER)
+        collectLimb(JointId.L_THIGH, JointId.L_SHIN, JointId.L_FOOT, pPelvis)
+        collectLimb(JointId.R_THIGH, JointId.R_SHIN, JointId.R_FOOT, pPelvis)
+
         return BuiltCharacterScene(
             renderItems = items,
             pickVolumes = picks,
             jointTransforms = jointMats,
             headCenter = headCenter,
             leftHandCenter = lHandCenter,
-            rightHandCenter = rHandCenter
+            rightHandCenter = rHandCenter,
+            skeletonHandles = handles,
+            skeletonBoneSegments = bones
         )
     }
 
