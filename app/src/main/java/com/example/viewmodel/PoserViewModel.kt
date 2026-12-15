@@ -572,7 +572,9 @@ class PoserViewModel : ViewModel() {
                         ch.copy(
                             customMeshId = asset.id,
                             customName = asset.name,
-                            bodyColor = RgbColor(0.84f, 0.87f, 0.92f)
+                            bodyColor = RgbColor(0.84f, 0.87f, 0.92f),
+                            pelvisOffsetY = 0f,
+                            jointRotations = emptyMap()
                         )
                     } else ch
                 }
@@ -595,6 +597,37 @@ class PoserViewModel : ViewModel() {
                 activePoseId = null,
                 skeletonDragMode = false,
                 activeSkeletonJoint = null
+            ).withHistoryMeta()
+        }
+    }
+
+    fun convertPropToRiggedMain(propId: String) {
+        endHistoryBatch()
+        _uiState.update { cur ->
+            val prop = cur.props.firstOrNull { it.id == propId } ?: return@update cur
+            val meshId = prop.customMeshId ?: return@update cur
+            val asset = cur.importedMeshes[meshId] ?: return@update cur
+            pushHistory(cur, "Pose Rig: ${asset.name}")
+            val uniformScale = ((prop.scale.x + prop.scale.y + prop.scale.z) / 3f).coerceIn(0.2f, 3.0f)
+            val newChar = CharacterEntity(
+                id = "char_${UUID.randomUUID().toString().take(8)}",
+                position = Vec3(prop.position.x, 0f, prop.position.z),
+                rotationEuler = prop.rotationEuler,
+                scale = uniformScale,
+                bodyColor = prop.color,
+                customMeshId = asset.id,
+                customName = asset.name
+            )
+            cur.copy(
+                props = cur.props.filterNot { it.id == propId },
+                characters = cur.characters + newChar,
+                selectedEntityId = newChar.id,
+                selectedJoint = JointId.PELVIS,
+                selectedPart = SelectedPart.SKEL_MODEL,
+                activePoseId = null,
+                skeletonDragMode = true,
+                activeSkeletonJoint = null,
+                sideMenu = SideMenu.NONE
             ).withHistoryMeta()
         }
     }
@@ -1070,7 +1103,11 @@ class PoserViewModel : ViewModel() {
             val selId = cur.selectedEntityId ?: return@update cur
             val ch = cur.characters.firstOrNull { it.id == selId } ?: return@update cur
             if (ch.locked) return@update cur
-            val defaultRot = PosePresets.bodyPoses[0].jointRotations[jointId] ?: Vec3()
+            val defaultRot = if (ch.isCustomMainModel) {
+                Vec3()
+            } else {
+                PosePresets.bodyPoses[0].jointRotations[jointId] ?: Vec3()
+            }
             if ((ch.jointRotations[jointId] ?: Vec3()) == defaultRot) return@update cur
             pushHistory(cur, "Reset ${jointId.label}")
             cur.copy(
@@ -1088,7 +1125,24 @@ class PoserViewModel : ViewModel() {
     }
 
     fun resetAllJoints() {
-        applyBodyPose(0)
+        val ch = _uiState.value.selectedCharacter ?: _uiState.value.characters.firstOrNull()
+        if (ch != null && ch.isCustomMainModel) {
+            endHistoryBatch()
+            _uiState.update { cur ->
+                val target = cur.characters.firstOrNull { it.id == ch.id } ?: return@update cur
+                if (target.locked) return@update cur
+                if (target.pelvisOffsetY == 0f && target.jointRotations.isEmpty()) return@update cur
+                pushHistory(cur, "Reset Pose")
+                cur.copy(
+                    activePoseId = null,
+                    characters = cur.characters.map {
+                        if (it.id == target.id) it.copy(pelvisOffsetY = 0f, jointRotations = emptyMap()) else it
+                    }
+                ).withHistoryMeta()
+            }
+        } else {
+            applyBodyPose(0)
+        }
     }
 
     fun setPropScale(scale: Vec3) {
@@ -1307,11 +1361,18 @@ class PoserViewModel : ViewModel() {
             else -> {
                 val ch = cur.selectedCharacter
                 val customAsset = ch?.customMeshId?.let { cur.importedMeshes[it] }
-                if (ch != null && customAsset != null) {
-                    val liftY = customAsset.restingY * PoserGLRenderer.characterMainModelScale(customAsset) * ch.scale
-                    ch.position + Vec3(0f, liftY, 0f)
-                } else {
-                    ch?.position?.plus(Vec3(0f, 0.9f, 0f)) ?: Vec3()
+                when {
+                    ch != null && customAsset != null && cur.selectedPart == SelectedPart.SKEL_MODEL -> {
+                        val liftY = customAsset.restingY * PoserGLRenderer.characterMainModelScale(customAsset) * ch.scale
+                        ch.position + Vec3(0f, liftY, 0f)
+                    }
+                    ch != null && customAsset != null -> {
+                        val built = SkeletonBuilder.buildRiggedAssetScene(ch, customAsset, ch.id, cur.selectedJoint, cur.selectedPart)
+                        val jm = built.jointTransforms[cur.selectedJoint ?: JointId.HEAD]
+                        if (jm != null) Math3D.transformPoint(jm, Vec3()) else ch.position + Vec3(0f, 0.9f, 0f)
+                    }
+                    ch != null -> ch.position + Vec3(0f, 0.9f, 0f)
+                    else -> Vec3()
                 }
             }
         }
@@ -1404,15 +1465,26 @@ class PoserViewModel : ViewModel() {
     fun onSkeletonDrag(entityId: String, jointId: JointId, targetWorldPos: Vec3) {
         val cur = _uiState.value
         val ch = cur.characters.firstOrNull { it.id == entityId } ?: return
-        if (ch.locked || ch.customMeshId != null) return
+        if (ch.locked) return
 
-        val built = SkeletonBuilder.buildCharacter(
-            ch = ch,
-            showSportswear = cur.showSportswear,
-            selectedEntityId = cur.selectedEntityId,
-            selectedJoint = cur.selectedJoint,
-            selectedPart = cur.selectedPart
-        )
+        val customAsset = ch.customMeshId?.let { cur.importedMeshes[it] }
+        val built = if (customAsset != null) {
+            SkeletonBuilder.buildRiggedAssetScene(
+                ch = ch,
+                asset = customAsset,
+                selectedEntityId = cur.selectedEntityId,
+                selectedJoint = cur.selectedJoint,
+                selectedPart = cur.selectedPart
+            )
+        } else {
+            SkeletonBuilder.buildCharacter(
+                ch = ch,
+                showSportswear = cur.showSportswear,
+                selectedEntityId = cur.selectedEntityId,
+                selectedJoint = cur.selectedJoint,
+                selectedPart = cur.selectedPart
+            )
+        }
 
         if (!gizmoHistoryCaptured) {
             pushHistory(cur, "IK Drag: ${jointId.label}")

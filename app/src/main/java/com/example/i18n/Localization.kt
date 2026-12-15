@@ -173,7 +173,10 @@ data class StudioStrings(
     val addAsMainModel: String,
     val placeAsProp: String,
     val workingDirHint: String,
-    val activeMainBadge: String
+    val activeMainBadge: String,
+    val autoRigBadge: String,
+    val embeddedRigBadge: String,
+    val poseRig: String
 )
 
 object Localization {
@@ -344,7 +347,10 @@ object Localization {
         addAsMainModel = "Add Main",
         placeAsProp = "Prop",
         workingDirHint = "Place .glb or .fbx files in models/ in the working directory before building, or browse from device.",
-        activeMainBadge = "MAIN"
+        activeMainBadge = "MAIN",
+        autoRigBadge = "AUTO-RIG",
+        embeddedRigBadge = "RIGGED",
+        poseRig = "Pose Rig"
     )
 
     private val zh = StudioStrings(
@@ -514,7 +520,10 @@ object Localization {
         addAsMainModel = "添加为主",
         placeAsProp = "道具",
         workingDirHint = "构建前将 .glb 或 .fbx 文件放入工作目录 models/ 即可自动加载，也可从设备选择。",
-        activeMainBadge = "主模型"
+        activeMainBadge = "主模型",
+        autoRigBadge = "自动绑定",
+        embeddedRigBadge = "自带骨骼",
+        poseRig = "摆姿骨骼"
     )
 
     private val ja = StudioStrings(
@@ -684,7 +693,10 @@ object Localization {
         addAsMainModel = "メイン追加",
         placeAsProp = "小道具",
         workingDirHint = "ビルド前に作業ディレクトリの models/ に .glb / .fbx を配置すると自動読込されます。",
-        activeMainBadge = "メイン"
+        activeMainBadge = "メイン",
+        autoRigBadge = "自動リグ",
+        embeddedRigBadge = "リグ済",
+        poseRig = "ボーン操作"
     )
 
     fun forLanguage(lang: AppLanguage): StudioStrings = when (lang) {

@@ -72,7 +72,9 @@ data class BuiltCharacterScene(
     val leftHandCenter: Vec3,
     val rightHandCenter: Vec3,
     val skeletonHandles: List<SkeletonHandleNode>,
-    val skeletonBoneSegments: List<Pair<Vec3, Vec3>>
+    val skeletonBoneSegments: List<Pair<Vec3, Vec3>>,
+    val restBoneDirs: Map<JointId, Vec3> = emptyMap(),
+    val skinMatrices: FloatArray? = null
 )
 
 object SkeletonBuilder {
@@ -390,6 +392,191 @@ object SkeletonBuilder {
             rightHandCenter = rHandCenter,
             skeletonHandles = handles,
             skeletonBoneSegments = bones
+        )
+    }
+
+    fun customCharacterScale(asset: ImportedMeshAsset): Float {
+        val fullHeight = (asset.halfExtents.y * 2f).coerceAtLeast(0.1f)
+        return (1.68f / fullHeight).coerceIn(0.85f, 1.35f)
+    }
+
+    fun buildRiggedAssetScene(
+        ch: CharacterEntity,
+        asset: ImportedMeshAsset,
+        selectedEntityId: String?,
+        selectedJoint: JointId?,
+        selectedPart: SelectedPart
+    ): BuiltCharacterScene {
+        val rest = asset.riggedSkeleton.restPositions
+        if (rest.isEmpty()) {
+            return buildCharacter(ch, false, selectedEntityId, selectedJoint, selectedPart)
+        }
+
+        val baseScale = customCharacterScale(asset)
+        val totalScale = baseScale * ch.scale
+        val liftY = asset.restingY * totalScale
+
+        var rootMat = Math3D.identity()
+        rootMat = Math3D.translate(rootMat, ch.position.x, ch.position.y, ch.position.z)
+        rootMat = Math3D.rotateEulerDeg(rootMat, ch.rotationEuler.x, ch.rotationEuler.y, ch.rotationEuler.z)
+        rootMat = Math3D.translate(rootMat, 0f, liftY, 0f)
+        rootMat = Math3D.scale(rootMat, totalScale, totalScale, totalScale)
+
+        val localPoseMats = HashMap<JointId, FloatArray>(19)
+        val jointMats = HashMap<JointId, FloatArray>(19)
+
+        fun rot(id: JointId): Vec3 = ch.jointRotations[id] ?: Vec3()
+
+        fun computeJoint(id: JointId, parentId: JointId?) {
+            val rPos = rest.getValue(id)
+            val parentMat = if (parentId == null) Math3D.identity() else localPoseMats.getValue(parentId)
+            val offset = if (parentId == null) {
+                Vec3(rPos.x, rPos.y + ch.pelvisOffsetY / baseScale, rPos.z)
+            } else {
+                rPos - rest.getValue(parentId)
+            }
+            val t = Math3D.translate(parentMat, offset.x, offset.y, offset.z)
+            val r = rot(id)
+            val localPose = Math3D.rotateEulerDeg(t, r.x, r.y, r.z)
+            localPoseMats[id] = localPose
+            jointMats[id] = Math3D.multiply(rootMat, localPose)
+        }
+
+        // Compute FK in parent-before-child topological order
+        computeJoint(JointId.PELVIS, null)
+        computeJoint(JointId.SPINE, JointId.PELVIS)
+        computeJoint(JointId.CHEST, JointId.SPINE)
+        computeJoint(JointId.NECK, JointId.CHEST)
+        computeJoint(JointId.HEAD, JointId.NECK)
+
+        computeJoint(JointId.L_SHOULDER, JointId.CHEST)
+        computeJoint(JointId.L_UPPER_ARM, JointId.L_SHOULDER)
+        computeJoint(JointId.L_FOREARM, JointId.L_UPPER_ARM)
+        computeJoint(JointId.L_HAND, JointId.L_FOREARM)
+
+        computeJoint(JointId.R_SHOULDER, JointId.CHEST)
+        computeJoint(JointId.R_UPPER_ARM, JointId.R_SHOULDER)
+        computeJoint(JointId.R_FOREARM, JointId.R_UPPER_ARM)
+        computeJoint(JointId.R_HAND, JointId.R_FOREARM)
+
+        computeJoint(JointId.L_THIGH, JointId.PELVIS)
+        computeJoint(JointId.L_SHIN, JointId.L_THIGH)
+        computeJoint(JointId.L_FOOT, JointId.L_SHIN)
+
+        computeJoint(JointId.R_THIGH, JointId.PELVIS)
+        computeJoint(JointId.R_SHIN, JointId.R_THIGH)
+        computeJoint(JointId.R_FOOT, JointId.R_SHIN)
+
+        // Skinning matrices in mesh-local space: localPoseMat[j] * T(-restPos[j])
+        val skinMatrices = FloatArray(JointId.entries.size * 16)
+        for (j in JointId.entries) {
+            val rp = rest.getValue(j)
+            val skinMat = Math3D.translate(localPoseMats.getValue(j), -rp.x, -rp.y, -rp.z)
+            System.arraycopy(skinMat, 0, skinMatrices, j.ordinal * 16, 16)
+        }
+
+        fun restDir(from: JointId, to: JointId): Vec3 {
+            val d = rest.getValue(to) - rest.getValue(from)
+            return if (d.length() > 1e-4f) d.normalized() else Vec3(0f, -1f, 0f)
+        }
+
+        val restBoneDirs = mapOf(
+            JointId.L_UPPER_ARM to restDir(JointId.L_UPPER_ARM, JointId.L_FOREARM),
+            JointId.L_FOREARM to restDir(JointId.L_FOREARM, JointId.L_HAND),
+            JointId.R_UPPER_ARM to restDir(JointId.R_UPPER_ARM, JointId.R_FOREARM),
+            JointId.R_FOREARM to restDir(JointId.R_FOREARM, JointId.R_HAND),
+            JointId.L_THIGH to restDir(JointId.L_THIGH, JointId.L_SHIN),
+            JointId.L_SHIN to restDir(JointId.L_SHIN, JointId.L_FOOT),
+            JointId.R_THIGH to restDir(JointId.R_THIGH, JointId.R_SHIN),
+            JointId.R_SHIN to restDir(JointId.R_SHIN, JointId.R_FOOT)
+        )
+
+        fun jWorld(id: JointId): Vec3 = Math3D.transformPoint(jointMats.getValue(id), Vec3())
+
+        val pPelvis = jWorld(JointId.PELVIS)
+        val pSpine = jWorld(JointId.SPINE)
+        val pChest = jWorld(JointId.CHEST)
+        val pNeck = jWorld(JointId.NECK)
+        val pHead = jWorld(JointId.HEAD)
+        val pLHand = jWorld(JointId.L_HAND)
+        val pRHand = jWorld(JointId.R_HAND)
+
+        // Pick volumes along posed bones for direct tapping of joints
+        val picks = ArrayList<PickBoneVolume>(20)
+        fun addPick(id: JointId, part: SelectedPart, childId: JointId? = null, radius: Float) {
+            val jm = jointMats.getValue(id)
+            val center = if (childId != null) {
+                (jWorld(id) + jWorld(childId)) * 0.5f
+            } else {
+                jWorld(id)
+            }
+            picks.add(PickBoneVolume(ch.id, part, id, center, radius * ch.scale, jm))
+        }
+
+        addPick(JointId.PELVIS, SelectedPart.SKEL_MODEL, null, 0.14f)
+        addPick(JointId.SPINE, SelectedPart.CONTROL, JointId.CHEST, 0.12f)
+        addPick(JointId.CHEST, SelectedPart.CONTROL, JointId.NECK, 0.14f)
+        addPick(JointId.HEAD, SelectedPart.HEAD, null, 0.13f)
+        addPick(JointId.L_UPPER_ARM, SelectedPart.CONTROL, JointId.L_FOREARM, 0.08f)
+        addPick(JointId.L_FOREARM, SelectedPart.CONTROL, JointId.L_HAND, 0.075f)
+        addPick(JointId.L_HAND, SelectedPart.HAND, null, 0.09f)
+        addPick(JointId.R_UPPER_ARM, SelectedPart.CONTROL, JointId.R_FOREARM, 0.08f)
+        addPick(JointId.R_FOREARM, SelectedPart.CONTROL, JointId.R_HAND, 0.075f)
+        addPick(JointId.R_HAND, SelectedPart.HAND, null, 0.09f)
+        addPick(JointId.L_THIGH, SelectedPart.CONTROL, JointId.L_SHIN, 0.095f)
+        addPick(JointId.L_SHIN, SelectedPart.CONTROL, JointId.L_FOOT, 0.085f)
+        addPick(JointId.L_FOOT, SelectedPart.CONTROL, null, 0.085f)
+        addPick(JointId.R_THIGH, SelectedPart.CONTROL, JointId.R_SHIN, 0.095f)
+        addPick(JointId.R_SHIN, SelectedPart.CONTROL, JointId.R_FOOT, 0.085f)
+        addPick(JointId.R_FOOT, SelectedPart.CONTROL, null, 0.085f)
+
+        val handles = ArrayList<SkeletonHandleNode>(16)
+        val bones = ArrayList<Pair<Vec3, Vec3>>(16)
+
+        handles.add(SkeletonHandleNode(ch.id, JointId.PELVIS, pPelvis, 0.044f * ch.scale))
+        handles.add(SkeletonHandleNode(ch.id, JointId.SPINE, pSpine, 0.036f * ch.scale))
+        handles.add(SkeletonHandleNode(ch.id, JointId.CHEST, pChest, 0.040f * ch.scale))
+        handles.add(SkeletonHandleNode(ch.id, JointId.HEAD, pHead, 0.044f * ch.scale))
+
+        bones.add(pPelvis to pSpine)
+        bones.add(pSpine to pChest)
+        bones.add(pChest to pNeck)
+        bones.add(pNeck to pHead)
+
+        fun collectLimb(rootJ: JointId, midJ: JointId, endJ: JointId, parentTorso: Vec3, shoulderJ: JointId? = null) {
+            val pRoot = jWorld(rootJ)
+            val pMid = jWorld(midJ)
+            val pEnd = jWorld(endJ)
+            if (shoulderJ != null) {
+                val pShoulder = jWorld(shoulderJ)
+                handles.add(SkeletonHandleNode(ch.id, shoulderJ, pShoulder, 0.030f * ch.scale))
+                bones.add(parentTorso to pShoulder)
+                bones.add(pShoulder to pRoot)
+            } else {
+                bones.add(parentTorso to pRoot)
+            }
+            bones.add(pRoot to pMid)
+            bones.add(pMid to pEnd)
+            handles.add(SkeletonHandleNode(ch.id, midJ, pMid, 0.036f * ch.scale))
+            handles.add(SkeletonHandleNode(ch.id, endJ, pEnd, 0.044f * ch.scale))
+        }
+
+        collectLimb(JointId.L_UPPER_ARM, JointId.L_FOREARM, JointId.L_HAND, pChest, JointId.L_SHOULDER)
+        collectLimb(JointId.R_UPPER_ARM, JointId.R_FOREARM, JointId.R_HAND, pChest, JointId.R_SHOULDER)
+        collectLimb(JointId.L_THIGH, JointId.L_SHIN, JointId.L_FOOT, pPelvis)
+        collectLimb(JointId.R_THIGH, JointId.R_SHIN, JointId.R_FOOT, pPelvis)
+
+        return BuiltCharacterScene(
+            renderItems = emptyList(),
+            pickVolumes = picks,
+            jointTransforms = jointMats,
+            headCenter = pHead,
+            leftHandCenter = pLHand,
+            rightHandCenter = pRHand,
+            skeletonHandles = handles,
+            skeletonBoneSegments = bones,
+            restBoneDirs = restBoneDirs,
+            skinMatrices = skinMatrices
         )
     }
 

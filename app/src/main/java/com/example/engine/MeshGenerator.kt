@@ -10,7 +10,9 @@ class MeshData(
     val vertices: FloatArray, // interleaved: x, y, z, nx, ny, nz
     val indices: ShortArray = ShortArray(0),
     val isLines: Boolean = false,
-    val intIndices: IntArray? = null
+    val intIndices: IntArray? = null,
+    val boneIndices: FloatArray? = null, // 4 floats per vertex (JointId.ordinal)
+    val boneWeights: FloatArray? = null  // 4 floats per vertex (normalized sum = 1)
 )
 
 object MeshGenerator {

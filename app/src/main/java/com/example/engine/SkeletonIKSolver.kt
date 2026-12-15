@@ -165,52 +165,63 @@ object SkeletonIKSolver {
         val flexDeg = (180f - gammaDeg).coerceIn(2f, 152f)
         val flexRad = flexDeg * PI.toFloat() / 180f
 
-        val midEuler = if (isArm) Vec3(-flexDeg, 0f, 0f) else Vec3(flexDeg, 0f, 0f)
-
-        // End-effector direction in upperId's local frame when midId bends by midEuler
-        val wLocal = if (isArm) {
-            Vec3(0f, -l1 - l2 * cos(flexRad), l2 * sin(flexRad)).normalized()
+        val uRest = (built.restBoneDirs[upperId] ?: Vec3(0f, -1f, 0f)).normalized()
+        val fRest = (built.restBoneDirs[midId] ?: Vec3(0f, -1f, 0f)).normalized()
+        val desiredBendEnd = if (isArm) Vec3(0f, 0f, 1f) else Vec3(0f, 0f, -1f)
+        var hingeLocal = fRest.cross(desiredBendEnd)
+        if (hingeLocal.length() < 1e-3f) {
+            hingeLocal = Vec3(if (isArm) -1f else 1f, 0f, 0f)
         } else {
-            Vec3(0f, -l1 - l2 * cos(flexRad), -l2 * sin(flexRad)).normalized()
+            hingeLocal = hingeLocal.normalized()
         }
 
-        // Preserve existing hinge twist axis gently blended with natural anatomical pole
-        val curX = Vec3(upperMat[0], upperMat[1], upperMat[2]).normalized()
+        val midRotMat = Mat3.fromAxisAngle(hingeLocal, flexRad)
+        val midEuler = midRotMat.toEulerYXZDeg()
+        val fBent = midRotMat * fRest
+        val wLocal = (uRest * l1 + fBent * l2).normalized()
+
+        // Preserve existing hinge axis gently blended with natural anatomical pole
+        var localH = hingeLocal - wLocal * hingeLocal.dot(wLocal)
+        if (localH.length() < 1e-4f) {
+            val fallback = if (abs(wLocal.y) < 0.9f) Vec3(0f, 1f, 0f) else Vec3(1f, 0f, 0f)
+            localH = fallback.cross(wLocal)
+        }
+        localH = localH.normalized()
+        val localPerp = localH.cross(wLocal).normalized()
+
+        val curH = (Mat3.fromGlMatrix4(upperMat) * localH).normalized()
         val bodyRefMat = built.jointTransforms[if (isArm) JointId.CHEST else JointId.PELVIS] ?: parentMat
         val bodyFwd = Math3D.transformDir(bodyRefMat, Vec3(0f, 0f, 1f))
         val bodySide = Math3D.transformDir(bodyRefMat, Vec3(side, 0f, 0f))
 
-        val hintX = if (isArm) {
+        val hintH = if (isArm) {
             val elbowBack = (bodyFwd * -0.85f + bodySide * 0.28f).normalized()
-            dir.cross(elbowBack)
+            elbowBack.cross(dir)
         } else {
             val kneeFwd = (bodyFwd * 0.90f + bodySide * 0.14f).normalized()
             kneeFwd.cross(dir)
         }
 
-        val hintXNorm = if (hintX.length() > 0.04f) hintX.normalized() else curX
-        val rawWorldX = if (curX.dot(hintXNorm) > -0.25f) {
-            curX * 0.78f + hintXNorm * 0.22f
+        val hintHNorm = if (hintH.length() > 0.04f) hintH.normalized() else curH
+        val rawWorldH = if (curH.dot(hintHNorm) > -0.25f) {
+            curH * 0.78f + hintHNorm * 0.22f
         } else {
-            curX
+            curH
         }
 
-        var worldX = rawWorldX - dir * rawWorldX.dot(dir)
-        if (worldX.length() < 1e-4f) {
-            worldX = hintXNorm - dir * hintXNorm.dot(dir)
+        var worldH = rawWorldH - dir * rawWorldH.dot(dir)
+        if (worldH.length() < 1e-4f) {
+            worldH = hintHNorm - dir * hintHNorm.dot(dir)
         }
-        if (worldX.length() < 1e-4f) {
+        if (worldH.length() < 1e-4f) {
             val fallback = if (abs(dir.y) < 0.9f) Vec3(0f, 1f, 0f) else Vec3(1f, 0f, 0f)
-            worldX = fallback.cross(dir)
+            worldH = fallback.cross(dir)
         }
-        worldX = worldX.normalized()
+        worldH = worldH.normalized()
+        val worldPerp = worldH.cross(dir).normalized()
 
-        val localX = Vec3(1f, 0f, 0f)
-        val localZ = localX.cross(wLocal).normalized()
-        val worldZ = worldX.cross(dir).normalized()
-
-        val bWorld = Mat3.fromColumns(worldX, dir, worldZ)
-        val bLocal = Mat3.fromColumns(localX, wLocal, localZ)
+        val bWorld = Mat3.fromColumns(worldH, dir, worldPerp)
+        val bLocal = Mat3.fromColumns(localH, wLocal, localPerp)
         val worldRot = bWorld * bLocal.transposed()
 
         val parentRot = Mat3.fromGlMatrix4(parentMat)
@@ -420,6 +431,12 @@ object SkeletonIKSolver {
             m20 * o.m00 + m21 * o.m10 + m22 * o.m20,
             m20 * o.m01 + m21 * o.m11 + m22 * o.m21,
             m20 * o.m02 + m21 * o.m12 + m22 * o.m22
+        )
+
+        operator fun times(v: Vec3): Vec3 = Vec3(
+            m00 * v.x + m01 * v.y + m02 * v.z,
+            m10 * v.x + m11 * v.y + m12 * v.z,
+            m20 * v.x + m21 * v.y + m22 * v.z
         )
 
         fun transposed(): Mat3 = Mat3(

@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.engine.ImportedMeshAsset
 import com.example.engine.ModelFormat
+import com.example.engine.SkeletonSource
 import com.example.i18n.StudioStrings
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioBorder
@@ -303,6 +304,11 @@ private fun ImportedAssetCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 FormatPill(text = asset.format.badge, accent = badgeColor)
+                val isEmbeddedRig = asset.skeletonSource == SkeletonSource.EMBEDDED
+                FormatPill(
+                    text = if (isEmbeddedRig) strings.embeddedRigBadge else strings.autoRigBadge,
+                    accent = if (isEmbeddedRig) StudioCyan else StudioAmber
+                )
                 if (asset.isBundled) {
                     FormatPill(text = strings.preparedBadge, accent = StudioCyan)
                 }

@@ -102,7 +102,8 @@ fun TopToolbar(
     onRemove: () -> Unit,
     onTogglePlaceholder3D: () -> Unit,
     modifier: Modifier = Modifier,
-    onToggleSkeletonDrag: () -> Unit = {}
+    onToggleSkeletonDrag: () -> Unit = {},
+    onConvertPropToMain: (String) -> Unit = {}
 ) {
     val isLocked = uiState.selectedCharacter?.locked == true || uiState.selectedProp?.locked == true
     val isRotateMode = uiState.manipulatorMode == ManipulatorMode.ROTATE
@@ -282,7 +283,7 @@ fun TopToolbar(
 
         // Quick Poses, Body Shapes, Hands, Props & Scene Lighting direct studio shortcuts
         ToolbarGroup {
-            val hasRiggedChar = uiState.characters.any { !it.isCustomMainModel }
+            val hasRiggedChar = uiState.characters.isNotEmpty()
             ToolButtonItem(
                 icon = Icons.Filled.Timeline,
                 label = strings.skeletonDrag,
@@ -445,7 +446,20 @@ fun TopToolbar(
                 }
             }
             SelectedPart.MODEL -> {
+                val selectedCustomProp = uiState.selectedProp?.takeIf {
+                    it.type == com.example.model.PropType.CUSTOM_MODEL && it.customMeshId != null
+                }
                 ToolbarGroup {
+                    if (selectedCustomProp != null) {
+                        ToolButtonItem(
+                            icon = Icons.Filled.Timeline,
+                            label = strings.poseRig,
+                            contentDesc = stringResource(R.string.cd_pose_rig),
+                            testTag = "tool_pose_rig_button",
+                            onClick = { onConvertPropToMain(selectedCustomProp.id) }
+                        )
+                        ToolDivider()
+                    }
                     ToolButtonItem(
                         icon = Icons.Filled.Palette,
                         label = strings.color,
@@ -548,16 +562,16 @@ fun TopToolbar(
                         testTag = "tool_rotate_button",
                         onClick = onToggleManipulator
                     )
+                    ToolDivider()
+                    ToolButtonItem(
+                        icon = Icons.Filled.AccessibilityNew,
+                        label = strings.preset,
+                        contentDesc = stringResource(R.string.cd_pose_presets),
+                        active = uiState.sideMenu == SideMenu.POSE_PRESET_MENU,
+                        testTag = "tool_preset_button",
+                        onClick = { onToggleMenu(SideMenu.POSE_PRESET_MENU) }
+                    )
                     if (!isCustomMain) {
-                        ToolDivider()
-                        ToolButtonItem(
-                            icon = Icons.Filled.AccessibilityNew,
-                            label = strings.preset,
-                            contentDesc = stringResource(R.string.cd_pose_presets),
-                            active = uiState.sideMenu == SideMenu.POSE_PRESET_MENU,
-                            testTag = "tool_preset_button",
-                            onClick = { onToggleMenu(SideMenu.POSE_PRESET_MENU) }
-                        )
                         ToolDivider()
                         ToolButtonItem(
                             icon = Icons.Filled.Person,
@@ -567,25 +581,25 @@ fun TopToolbar(
                             testTag = "tool_body_shape_button",
                             onClick = { onToggleMenu(SideMenu.BODY_SHAPE_MENU) }
                         )
-                        ToolDivider()
-                        ToolButtonItem(
-                            icon = Icons.Filled.Tune,
-                            label = strings.joints,
-                            contentDesc = stringResource(R.string.cd_joints),
-                            active = uiState.sideMenu == SideMenu.JOINT_MENU,
-                            testTag = "tool_joints_button",
-                            onClick = { onToggleMenu(SideMenu.JOINT_MENU) }
-                        )
-                        ToolDivider()
-                        ToolButtonItem(
-                            icon = Icons.Filled.BackHand,
-                            label = strings.hand,
-                            contentDesc = stringResource(R.string.cd_hand_poses),
-                            active = uiState.sideMenu == SideMenu.HAND_MENU,
-                            testTag = "tool_hand_button",
-                            onClick = onToggleHandMode
-                        )
                     }
+                    ToolDivider()
+                    ToolButtonItem(
+                        icon = Icons.Filled.Tune,
+                        label = strings.joints,
+                        contentDesc = stringResource(R.string.cd_joints),
+                        active = uiState.sideMenu == SideMenu.JOINT_MENU,
+                        testTag = "tool_joints_button",
+                        onClick = { onToggleMenu(SideMenu.JOINT_MENU) }
+                    )
+                    ToolDivider()
+                    ToolButtonItem(
+                        icon = Icons.Filled.BackHand,
+                        label = strings.hand,
+                        contentDesc = stringResource(R.string.cd_hand_poses),
+                        active = uiState.sideMenu == SideMenu.HAND_MENU,
+                        testTag = "tool_hand_button",
+                        onClick = onToggleHandMode
+                    )
                     ToolDivider()
                     ToolButtonItem(
                         icon = Icons.Filled.ContentCopy,

@@ -148,7 +148,8 @@ fun PoserScreen(
                     onDuplicate = viewModel::duplicateSelected,
                     onRemove = viewModel::removeSelected,
                     onTogglePlaceholder3D = viewModel::toggleComposePlaceholderViewer,
-                    onToggleSkeletonDrag = viewModel::toggleSkeletonDragMode
+                    onToggleSkeletonDrag = viewModel::toggleSkeletonDragMode,
+                    onConvertPropToMain = viewModel::convertPropToRiggedMain
                 )
 
                 // Skeleton Drag Mode floating HUD strip

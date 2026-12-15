@@ -60,6 +60,7 @@ private class GpuMesh(data: MeshData) {
     val vao: Int
     val vbo: Int
     val ibo: Int
+    val skinVbo: Int
     private val useIntIndices: Boolean = data.intIndices != null
     val indexCount: Int = data.intIndices?.size ?: data.indices.size
     val isLines: Boolean = data.isLines
@@ -107,6 +108,47 @@ private class GpuMesh(data: MeshData) {
         GLES30.glEnableVertexAttribArray(1)
         GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, stride, 3 * 4)
 
+        val vertCount = data.vertices.size / 6
+        val bIdx = data.boneIndices
+        val bWts = data.boneWeights
+        if (bIdx != null && bWts != null && bIdx.size >= vertCount * 4 && bWts.size >= vertCount * 4) {
+            val sBufs = IntArray(1)
+            GLES30.glGenBuffers(1, sBufs, 0)
+            skinVbo = sBufs[0]
+
+            val packed = FloatArray(vertCount * 8)
+            for (v in 0 until vertCount) {
+                val src = v * 4
+                val dst = v * 8
+                packed[dst] = bIdx[src]
+                packed[dst + 1] = bIdx[src + 1]
+                packed[dst + 2] = bIdx[src + 2]
+                packed[dst + 3] = bIdx[src + 3]
+                packed[dst + 4] = bWts[src]
+                packed[dst + 5] = bWts[src + 1]
+                packed[dst + 6] = bWts[src + 2]
+                packed[dst + 7] = bWts[src + 3]
+            }
+            val sBuf = ByteBuffer.allocateDirect(packed.size * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+                    put(packed)
+                    position(0)
+                }
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, skinVbo)
+            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, packed.size * 4, sBuf, GLES30.GL_STATIC_DRAW)
+            val skinStride = 8 * 4
+            GLES30.glEnableVertexAttribArray(2)
+            GLES30.glVertexAttribPointer(2, 4, GLES30.GL_FLOAT, false, skinStride, 0)
+            GLES30.glEnableVertexAttribArray(3)
+            GLES30.glVertexAttribPointer(3, 4, GLES30.GL_FLOAT, false, skinStride, 4 * 4)
+        } else {
+            skinVbo = 0
+            GLES30.glDisableVertexAttribArray(2)
+            GLES30.glVertexAttrib4f(2, 0f, 0f, 0f, 0f)
+            GLES30.glDisableVertexAttribArray(3)
+            GLES30.glVertexAttrib4f(3, 1f, 0f, 0f, 0f)
+        }
+
         GLES30.glBindVertexArray(0)
     }
 
@@ -119,7 +161,11 @@ private class GpuMesh(data: MeshData) {
     }
 
     fun release() {
-        GLES30.glDeleteBuffers(2, intArrayOf(vbo, ibo), 0)
+        if (skinVbo != 0) {
+            GLES30.glDeleteBuffers(3, intArrayOf(vbo, ibo, skinVbo), 0)
+        } else {
+            GLES30.glDeleteBuffers(2, intArrayOf(vbo, ibo), 0)
+        }
         GLES30.glDeleteVertexArrays(1, intArrayOf(vao), 0)
     }
 }
@@ -168,6 +214,8 @@ class PoserGLRenderer(
     private var uGiLoc = 0
     private var uUnlitLoc = 0
     private var uHighlightLoc = 0
+    private var uSkinnedLoc = 0
+    private var uBoneMatsLoc = 0
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
@@ -189,6 +237,8 @@ class PoserGLRenderer(
         uGiLoc = GLES30.glGetUniformLocation(mainProgram, "uGI")
         uUnlitLoc = GLES30.glGetUniformLocation(mainProgram, "uUnlit")
         uHighlightLoc = GLES30.glGetUniformLocation(mainProgram, "uHighlight")
+        uSkinnedLoc = GLES30.glGetUniformLocation(mainProgram, "uSkinned")
+        uBoneMatsLoc = GLES30.glGetUniformLocation(mainProgram, "uBoneMats")
 
         meshCache[RenderMeshKey.SPHERE] = GpuMesh(MeshGenerator.sphere(0.5f))
         meshCache[RenderMeshKey.CUBE] = GpuMesh(MeshGenerator.box(1f, 1f, 1f))
@@ -330,22 +380,40 @@ class PoserGLRenderer(
                 val (charMat, centerWorld) = characterCustomModelMatrix(ch, customAsset)
                 val gpuMesh = customMeshCache[customMeshId]
                     ?: GpuMesh(customAsset.meshData).also { customMeshCache[customMeshId] = it }
-                val isSel = !state.previewMode && state.selectedEntityId == ch.id &&
-                    state.selectedPart == SelectedPart.SKEL_MODEL
+                val built = SkeletonBuilder.buildRiggedAssetScene(
+                    ch = ch,
+                    asset = customAsset,
+                    selectedEntityId = state.selectedEntityId,
+                    selectedJoint = state.selectedJoint,
+                    selectedPart = state.selectedPart
+                )
+                builtCharacters.add(ch to built)
+                val isSel = !state.previewMode && state.selectedEntityId == ch.id
                 GLES30.glDisable(GLES30.GL_CULL_FACE)
                 drawMeshLit(
                     mesh = gpuMesh,
                     model = charMat,
                     color = ch.bodyColor,
-                    highlight = if (isSel) 1f else 0f
+                    highlight = if (isSel) 1f else 0f,
+                    boneMatrices = built.skinMatrices
                 )
                 GLES30.glEnable(GLES30.GL_CULL_FACE)
                 if (!state.previewMode && !state.skeletonDragMode && state.selectedEntityId == ch.id) {
-                    activeGizmoPos = centerWorld
-                    activeGizmoRotMat = Math3D.rotateEulerDeg(
-                        Math3D.translate(Math3D.identity(), centerWorld.x, centerWorld.y, centerWorld.z),
-                        ch.rotationEuler.x, ch.rotationEuler.y, ch.rotationEuler.z
-                    )
+                    if (state.selectedPart == SelectedPart.SKEL_MODEL) {
+                        activeGizmoPos = centerWorld
+                        activeGizmoRotMat = Math3D.rotateEulerDeg(
+                            Math3D.translate(Math3D.identity(), centerWorld.x, centerWorld.y, centerWorld.z),
+                            ch.rotationEuler.x, ch.rotationEuler.y, ch.rotationEuler.z
+                        )
+                    } else {
+                        val jId = state.selectedJoint ?: JointId.HEAD
+                        val jm = built.jointTransforms[jId]
+                        if (jm != null) {
+                            val p = Math3D.transformPoint(jm, Vec3())
+                            activeGizmoPos = p
+                            activeGizmoRotMat = Math3D.translate(Math3D.identity(), p.x, p.y, p.z)
+                        }
+                    }
                 }
                 continue
             }
@@ -517,6 +585,7 @@ class PoserGLRenderer(
                 GLES30.glUniform3f(uColorLoc, lineColor.r, lineColor.g, lineColor.b)
                 GLES30.glUniform1f(uUnlitLoc, 1f)
                 GLES30.glUniform1f(uHighlightLoc, 0f)
+                GLES30.glUniform1f(uSkinnedLoc, 0f)
                 GLES30.glBindVertexArray(skeletonLineVao)
                 GLES30.glDrawArrays(GLES30.GL_LINES, 0, vertCount)
                 GLES30.glBindVertexArray(0)
@@ -560,7 +629,13 @@ class PoserGLRenderer(
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
     }
 
-    private fun drawMeshLit(mesh: GpuMesh?, model: FloatArray, color: RgbColor, highlight: Float) {
+    private fun drawMeshLit(
+        mesh: GpuMesh?,
+        model: FloatArray,
+        color: RgbColor,
+        highlight: Float,
+        boneMatrices: FloatArray? = null
+    ) {
         if (mesh == null) return
         Matrix.multiplyMM(mvpMatrix, 0, viewProjMatrix, 0, model, 0)
         GLES30.glUniformMatrix4fv(uMvpLoc, 1, false, mvpMatrix, 0)
@@ -568,6 +643,12 @@ class PoserGLRenderer(
         GLES30.glUniform3f(uColorLoc, color.r, color.g, color.b)
         GLES30.glUniform1f(uUnlitLoc, 0f)
         GLES30.glUniform1f(uHighlightLoc, highlight)
+        if (boneMatrices != null && boneMatrices.size >= JointId.entries.size * 16) {
+            GLES30.glUniform1f(uSkinnedLoc, 1f)
+            GLES30.glUniformMatrix4fv(uBoneMatsLoc, JointId.entries.size, false, boneMatrices, 0)
+        } else {
+            GLES30.glUniform1f(uSkinnedLoc, 0f)
+        }
         mesh.draw()
     }
 
@@ -579,6 +660,7 @@ class PoserGLRenderer(
         GLES30.glUniform3f(uColorLoc, color.r, color.g, color.b)
         GLES30.glUniform1f(uUnlitLoc, 1f)
         GLES30.glUniform1f(uHighlightLoc, 0f)
+        GLES30.glUniform1f(uSkinnedLoc, 0f)
         mesh.draw()
     }
 
@@ -593,10 +675,16 @@ class PoserGLRenderer(
             var bestHandleT = Float.MAX_VALUE
             val zoomScale = (state.camera.distance / 3.8f).coerceIn(0.75f, 1.8f)
             for (ch in state.characters) {
-                if (ch.customMeshId != null) continue
-                val built = SkeletonBuilder.buildCharacter(
-                    ch, state.showSportswear, state.selectedEntityId, state.selectedJoint, state.selectedPart
-                )
+                val customAsset = ch.customMeshId?.let { state.importedMeshes[it] }
+                val built = if (customAsset != null) {
+                    SkeletonBuilder.buildRiggedAssetScene(
+                        ch, customAsset, state.selectedEntityId, state.selectedJoint, state.selectedPart
+                    )
+                } else {
+                    SkeletonBuilder.buildCharacter(
+                        ch, state.showSportswear, state.selectedEntityId, state.selectedJoint, state.selectedPart
+                    )
+                }
                 for (handle in built.skeletonHandles) {
                     val hitRadius = maxOf(handle.radius * 2.4f, 0.085f) * zoomScale
                     val t = Math3D.intersectRaySphere(ray, handle.worldPos, hitRadius)
@@ -658,16 +746,30 @@ class PoserGLRenderer(
             }
         }
 
-        // 3. Check Character joints/parts (or custom FBX/GLB main models)
+        // 3. Check Character joints/parts (for both built-in and rigged imported models)
         for (ch in state.characters) {
             val customMeshId = ch.customMeshId
             val customAsset = if (customMeshId != null) state.importedMeshes[customMeshId] else null
             if (customAsset != null) {
-                val (charMat, _) = characterCustomModelMatrix(ch, customAsset)
-                val t = Math3D.intersectRayOBB(ray, charMat, customAsset.halfExtents)
-                if (t != null && t < closestT) {
-                    closestT = t
-                    bestHit = PickHit.CharacterPart(ch.id, SelectedPart.SKEL_MODEL, JointId.PELVIS)
+                val built = SkeletonBuilder.buildRiggedAssetScene(
+                    ch, customAsset, state.selectedEntityId, state.selectedJoint, state.selectedPart
+                )
+                var hitJoint = false
+                for (vol in built.pickVolumes) {
+                    val t = Math3D.intersectRaySphere(ray, vol.worldCenter, vol.pickRadius)
+                    if (t != null && t < closestT) {
+                        closestT = t
+                        bestHit = PickHit.CharacterPart(vol.entityId, vol.part, vol.jointId)
+                        hitJoint = true
+                    }
+                }
+                if (!hitJoint) {
+                    val (charMat, _) = characterCustomModelMatrix(ch, customAsset)
+                    val t = Math3D.intersectRayOBB(ray, charMat, customAsset.halfExtents)
+                    if (t != null && t < closestT) {
+                        closestT = t
+                        bestHit = PickHit.CharacterPart(ch.id, SelectedPart.SKEL_MODEL, JointId.PELVIS)
+                    }
                 }
                 continue
             }
@@ -763,12 +865,19 @@ class PoserGLRenderer(
                 val ch = state.characters.firstOrNull { it.id == state.selectedEntityId } ?: return null
                 val customAsset = ch.customMeshId?.let { state.importedMeshes[it] }
                 if (customAsset != null) {
-                    val (_, centerWorld) = characterCustomModelMatrix(ch, customAsset)
-                    val m = Math3D.rotateEulerDeg(
-                        Math3D.translate(Math3D.identity(), centerWorld.x, centerWorld.y, centerWorld.z),
-                        ch.rotationEuler.x, ch.rotationEuler.y, ch.rotationEuler.z
-                    )
-                    return centerWorld to m
+                    if (state.selectedPart == SelectedPart.SKEL_MODEL) {
+                        val (_, centerWorld) = characterCustomModelMatrix(ch, customAsset)
+                        val m = Math3D.rotateEulerDeg(
+                            Math3D.translate(Math3D.identity(), centerWorld.x, centerWorld.y, centerWorld.z),
+                            ch.rotationEuler.x, ch.rotationEuler.y, ch.rotationEuler.z
+                        )
+                        return centerWorld to m
+                    }
+                    val built = SkeletonBuilder.buildRiggedAssetScene(ch, customAsset, ch.id, state.selectedJoint, state.selectedPart)
+                    val jId = state.selectedJoint ?: JointId.HEAD
+                    val jm = built.jointTransforms[jId] ?: return null
+                    val p = Math3D.transformPoint(jm, Vec3())
+                    return p to Math3D.translate(Math3D.identity(), p.x, p.y, p.z)
                 }
                 if (state.selectedPart == SelectedPart.SKEL_MODEL) {
                     val p = ch.position + Vec3(0f, 0.9f * ch.scale, 0f)
@@ -789,10 +898,8 @@ class PoserGLRenderer(
     }
 
     companion object {
-        fun characterMainModelScale(asset: ImportedMeshAsset): Float {
-            val fullHeight = (asset.halfExtents.y * 2f).coerceAtLeast(0.1f)
-            return (1.68f / fullHeight).coerceIn(0.85f, 1.35f)
-        }
+        fun characterMainModelScale(asset: ImportedMeshAsset): Float =
+            SkeletonBuilder.customCharacterScale(asset)
 
         fun characterCustomModelMatrix(
             ch: CharacterEntity,
@@ -883,15 +990,33 @@ class PoserGLRenderer(
         private const val VERTEX_SHADER = """#version 300 es
             layout(location = 0) in vec3 aPos;
             layout(location = 1) in vec3 aNormal;
+            layout(location = 2) in vec4 aBoneIndices;
+            layout(location = 3) in vec4 aBoneWeights;
             uniform mat4 uMVP;
             uniform mat4 uModel;
+            uniform float uSkinned;
+            uniform mat4 uBoneMats[19];
             out vec3 vNormal;
             out vec3 vWorldPos;
             void main() {
-                vec4 wp = uModel * vec4(aPos, 1.0);
+                vec4 localPos = vec4(aPos, 1.0);
+                vec3 localNormal = aNormal;
+                if (uSkinned > 0.5) {
+                    int i0 = clamp(int(aBoneIndices.x + 0.5), 0, 18);
+                    int i1 = clamp(int(aBoneIndices.y + 0.5), 0, 18);
+                    int i2 = clamp(int(aBoneIndices.z + 0.5), 0, 18);
+                    int i3 = clamp(int(aBoneIndices.w + 0.5), 0, 18);
+                    mat4 skinMat = uBoneMats[i0] * aBoneWeights.x
+                                 + uBoneMats[i1] * aBoneWeights.y
+                                 + uBoneMats[i2] * aBoneWeights.z
+                                 + uBoneMats[i3] * aBoneWeights.w;
+                    localPos = skinMat * localPos;
+                    localNormal = mat3(skinMat) * localNormal;
+                }
+                vec4 wp = uModel * localPos;
                 vWorldPos = wp.xyz;
-                vNormal = mat3(transpose(inverse(uModel))) * aNormal;
-                gl_Position = uMVP * vec4(aPos, 1.0);
+                vNormal = mat3(transpose(inverse(uModel))) * localNormal;
+                gl_Position = uMVP * localPos;
             }
         """
 
