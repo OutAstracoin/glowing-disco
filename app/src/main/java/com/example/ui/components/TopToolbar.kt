@@ -101,8 +101,8 @@ fun TopToolbar(
     onDuplicate: () -> Unit,
     onRemove: () -> Unit,
     onTogglePlaceholder3D: () -> Unit,
-    onToggleSkeletonDrag: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onToggleSkeletonDrag: () -> Unit = {}
 ) {
     val isLocked = uiState.selectedCharacter?.locked == true || uiState.selectedProp?.locked == true
     val isRotateMode = uiState.manipulatorMode == ManipulatorMode.ROTATE
