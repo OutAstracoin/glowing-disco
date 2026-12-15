@@ -38,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,9 +78,14 @@ fun PoserScreen(
     viewModel: PoserViewModel
 ) {
     val strings = Localization.forLanguage(uiState.language)
+    val context = LocalContext.current
     val viewportProjector = remember { ViewportProjector() }
     var activePropDrag by remember { mutableStateOf<PropDragSession?>(null) }
     var propsDrawerTopY by remember { mutableFloatStateOf(Float.MAX_VALUE) }
+
+    LaunchedEffect(Unit) {
+        viewModel.loadPreparedModels(context)
+    }
 
     BackHandler(enabled = uiState.showComposePlaceholderViewer || uiState.previewMode || uiState.sideMenu != SideMenu.NONE || uiState.skeletonDragMode) {
         if (uiState.showComposePlaceholderViewer) {
@@ -304,11 +311,20 @@ fun PoserScreen(
                                     )
                                 }
                             }
+                            val orderedAssets = remember(uiState.importedMeshes) {
+                                uiState.importedMeshes.values
+                                    .sortedWith(
+                                        compareByDescending<com.example.engine.ImportedMeshAsset> { it.isBundled }
+                                            .thenBy { it.name.lowercase() }
+                                    )
+                            }
                             when (uiState.sideMenu) {
                                 SideMenu.ADD_MENU -> AddObjectMenuContent(
                                     strings = strings,
                                     onAddCharacter = viewModel::addModel,
                                     onAddProp = viewModel::addProp,
+                                    importedAssets = orderedAssets,
+                                    onAddImportedCharacter = viewModel::addCharacterFromAsset,
                                     onOpenImporter = { viewModel.toggleMenu(SideMenu.IMPORT_MODEL_MENU) }
                                 )
                                 SideMenu.POSE_PRESET_MENU -> PosePresetMenuContent(
@@ -345,7 +361,10 @@ fun PoserScreen(
                                 SideMenu.SWAP_MODEL_MENU -> if (uiState.selectedPart == SelectedPart.SKEL_MODEL) {
                                     ReplaceModelMenuContent(
                                         strings = strings,
-                                        onReplaceModel = viewModel::changeModel
+                                        onReplaceModel = viewModel::changeModel,
+                                        importedAssets = orderedAssets,
+                                        activeCustomMeshId = uiState.selectedCharacter?.customMeshId,
+                                        onReplaceWithImported = viewModel::setAsMainModel
                                     )
                                 }
                                 SideMenu.TRANSFORM_MENU -> if (uiState.selectedPart == SelectedPart.SKEL_MODEL || uiState.selectedPart == SelectedPart.MODEL) {
@@ -431,6 +450,7 @@ fun PoserScreen(
                                     uiState = uiState,
                                     strings = strings,
                                     onImportUri = viewModel::importModelFromUri,
+                                    onSetAsMainModel = viewModel::setAsMainModel,
                                     onAddImportedProp = viewModel::addImportedProp,
                                     onRemoveImportedAsset = viewModel::removeImportedAsset,
                                     onClearError = viewModel::clearImportError
@@ -562,11 +582,11 @@ private fun buildStatusLabel(uiState: PoserUiState, strings: com.example.i18n.St
             "$name • $modeLabel"
         }
         SelectedPart.SKEL_MODEL -> {
-            val name = uiState.selectedCharacter?.type?.label(strings) ?: return null
+            val name = uiState.selectedCharacter?.displayName(strings) ?: return null
             "$name • $modeLabel"
         }
         SelectedPart.HEAD, SelectedPart.HAIR -> {
-            val name = uiState.selectedCharacter?.type?.label(strings) ?: return null
+            val name = uiState.selectedCharacter?.displayName(strings) ?: return null
             "$name • ${strings.hair} / Head"
         }
         SelectedPart.CONTROL, SelectedPart.HAND, SelectedPart.FINGER -> {

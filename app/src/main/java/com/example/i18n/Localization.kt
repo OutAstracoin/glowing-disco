@@ -166,7 +166,14 @@ data class StudioStrings(
     val skeletonDrag: String,
     val skeletonDragTitle: String,
     val skeletonDragHint: String,
-    val exitDrag: String
+    val exitDrag: String,
+    val preparedModels: String,
+    val preparedBadge: String,
+    val setAsMainModel: String,
+    val addAsMainModel: String,
+    val placeAsProp: String,
+    val workingDirHint: String,
+    val activeMainBadge: String
 )
 
 object Localization {
@@ -330,7 +337,14 @@ object Localization {
         skeletonDrag = "skeleton",
         skeletonDragTitle = "Skeleton Drag (IK)",
         skeletonDragHint = "Drag any joint sphere to pose",
-        exitDrag = "Done"
+        exitDrag = "Done",
+        preparedModels = "Prepared Models (FBX / GLB)",
+        preparedBadge = "PREPARED",
+        setAsMainModel = "Set as Main",
+        addAsMainModel = "Add Main",
+        placeAsProp = "Prop",
+        workingDirHint = "Place .glb or .fbx files in models/ in the working directory before building, or browse from device.",
+        activeMainBadge = "MAIN"
     )
 
     private val zh = StudioStrings(
@@ -493,7 +507,14 @@ object Localization {
         skeletonDrag = "骨骼拖拽",
         skeletonDragTitle = "骨骼拖拽 (IK)",
         skeletonDragHint = "直接拖动任意关节点摆姿势",
-        exitDrag = "完成"
+        exitDrag = "完成",
+        preparedModels = "工作目录模型 (FBX / GLB)",
+        preparedBadge = "预置",
+        setAsMainModel = "设为主模型",
+        addAsMainModel = "添加为主",
+        placeAsProp = "道具",
+        workingDirHint = "构建前将 .glb 或 .fbx 文件放入工作目录 models/ 即可自动加载，也可从设备选择。",
+        activeMainBadge = "主模型"
     )
 
     private val ja = StudioStrings(
@@ -656,7 +677,14 @@ object Localization {
         skeletonDrag = "ボーン",
         skeletonDragTitle = "スケルトンドラッグ (IK)",
         skeletonDragHint = "関節ポイントをドラッグしてポーズ",
-        exitDrag = "完了"
+        exitDrag = "完了",
+        preparedModels = "作業ディレクトリモデル (FBX / GLB)",
+        preparedBadge = "同梱",
+        setAsMainModel = "メイン設定",
+        addAsMainModel = "メイン追加",
+        placeAsProp = "小道具",
+        workingDirHint = "ビルド前に作業ディレクトリの models/ に .glb / .fbx を配置すると自動読込されます。",
+        activeMainBadge = "メイン"
     )
 
     fun forLanguage(lang: AppLanguage): StudioStrings = when (lang) {

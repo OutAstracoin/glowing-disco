@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -49,6 +50,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.engine.ImportedMeshAsset
+import com.example.engine.ModelFormat
 import com.example.i18n.StudioStrings
 import com.example.model.CharacterType
 import com.example.model.HairStyle
@@ -56,6 +59,7 @@ import com.example.model.PosePresets
 import com.example.model.PropCategory
 import com.example.model.PropType
 import com.example.model.SavedStance
+import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioCyan
 import com.example.ui.theme.StudioCyanContainer
@@ -89,11 +93,17 @@ fun AddObjectMenuContent(
     strings: StudioStrings,
     onAddCharacter: (CharacterType) -> Unit,
     onAddProp: (PropType) -> Unit,
+    modifier: Modifier = Modifier,
+    importedAssets: List<ImportedMeshAsset> = emptyList(),
+    onAddImportedCharacter: (String) -> Unit = {},
     onOpenImporter: () -> Unit = {}
 ) {
-    var unfoldedSection by remember { mutableIntStateOf(0) } // 0 = Characters, 1 = Geometry, -1 = none
+    var unfoldedSection by remember { mutableIntStateOf(0) } // 0 = Characters, 1 = Geometry, 2 = Prepared FBX/GLB, -1 = none
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+    ) {
         AccordionSectionButton(
             title = strings.characters,
             expanded = unfoldedSection == 0,
@@ -117,6 +127,35 @@ fun AddObjectMenuContent(
                         testTag = "add_model_${model.key}",
                         onClick = { onAddCharacter(model) }
                     )
+                }
+            }
+        }
+
+        if (importedAssets.isNotEmpty()) {
+            AccordionSectionButton(
+                title = strings.preparedModels,
+                expanded = unfoldedSection == 2,
+                testTag = "add_section_prepared_models",
+                onClick = { unfoldedSection = if (unfoldedSection == 2) -1 else 2 }
+            )
+            AnimatedVisibility(visible = unfoldedSection == 2) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(vertical = 4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                ) {
+                    items(importedAssets, key = { it.id }) { asset ->
+                        MeshModelItemCard(
+                            asset = asset,
+                            selected = false,
+                            testTag = "add_prepared_${asset.id}",
+                            onClick = { onAddImportedCharacter(asset.id) }
+                        )
+                    }
                 }
             }
         }
@@ -214,9 +253,16 @@ private fun AccordionSectionButton(
 @Composable
 fun ReplaceModelMenuContent(
     strings: StudioStrings,
-    onReplaceModel: (CharacterType) -> Unit
+    onReplaceModel: (CharacterType) -> Unit,
+    modifier: Modifier = Modifier,
+    importedAssets: List<ImportedMeshAsset> = emptyList(),
+    activeCustomMeshId: String? = null,
+    onReplaceWithImported: (String) -> Unit = {}
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+    ) {
         SideMenuHeader(title = strings.replaceModel)
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
@@ -227,6 +273,32 @@ fun ReplaceModelMenuContent(
                 .fillMaxWidth()
                 .heightIn(max = 380.dp)
         ) {
+            if (importedAssets.isNotEmpty()) {
+                item(span = { GridItemSpan(2) }) {
+                    Text(
+                        text = strings.preparedModels,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
+                    )
+                }
+                items(importedAssets, key = { it.id }) { asset ->
+                    MeshModelItemCard(
+                        asset = asset,
+                        selected = activeCustomMeshId == asset.id,
+                        testTag = "replace_prepared_${asset.id}",
+                        onClick = { onReplaceWithImported(asset.id) }
+                    )
+                }
+                item(span = { GridItemSpan(2) }) {
+                    Text(
+                        text = strings.characters,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp)
+                    )
+                }
+            }
             items(CharacterType.entries) { model ->
                 StudioItemCard(
                     assetPath = model.assetPath,
@@ -235,6 +307,63 @@ fun ReplaceModelMenuContent(
                     onClick = { onReplaceModel(model) }
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun MeshModelItemCard(
+    asset: ImportedMeshAsset,
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val accent = if (asset.format == ModelFormat.GLB) StudioCyan else StudioAmber
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = if (selected) StudioCyanContainer else StudioSurfaceSolid
+        ),
+        border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) StudioCyan else StudioBorder),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1.15f)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ViewInAr,
+                    contentDescription = asset.name,
+                    tint = accent,
+                    modifier = Modifier.size(34.dp)
+                )
+                Text(
+                    text = asset.format.badge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                )
+            }
+            Text(
+                text = asset.name,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (selected) StudioCyan else TextPrimary,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
+            )
         }
     }
 }

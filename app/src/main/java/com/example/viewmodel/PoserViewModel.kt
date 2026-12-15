@@ -8,6 +8,7 @@ import com.example.engine.ImportedMeshAsset
 import com.example.engine.Math3D
 import com.example.engine.ModelLoader
 import com.example.engine.PickHit
+import com.example.engine.PoserGLRenderer
 import com.example.engine.SkeletonBuilder
 import com.example.engine.SkeletonIKSolver
 import com.example.engine.StudioRenderSnapshot
@@ -125,6 +126,7 @@ class PoserViewModel : ViewModel() {
     private var gizmoHistoryCaptured = false
     private var inContinuousBatch = false
     private var prevSkeletonTargetWorld: Vec3? = null
+    private var preparedModelsLoaded = false
 
     @Volatile
     private var reportedEngineProgress = 0.1f
@@ -152,6 +154,50 @@ class PoserViewModel : ViewModel() {
 
     fun onEngineInitProgress(progress: Float) {
         reportedEngineProgress = maxOf(reportedEngineProgress, progress.coerceIn(0f, 1f))
+    }
+
+    fun loadPreparedModels(context: Context) {
+        if (preparedModelsLoaded) return
+        preparedModelsLoaded = true
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                ModelLoader.loadFromAssetsFolder(appContext, "models")
+            }
+            if (result.assets.isEmpty() && result.errors.isEmpty()) return@launch
+
+            _uiState.update { cur ->
+                val mergedMeshes = cur.importedMeshes.toMutableMap()
+                result.assets.forEach { asset ->
+                    mergedMeshes[asset.id] = asset
+                }
+                val autoMainAsset = result.assets.firstOrNull {
+                    it.name.equals("main", ignoreCase = true)
+                }
+                val updatedCharacters = if (autoMainAsset != null) {
+                    val hasCustomMain = cur.characters.any { it.customMeshId != null }
+                    if (!hasCustomMain && cur.characters.isNotEmpty()) {
+                        val targetId = cur.characters.first().id
+                        cur.characters.map { ch ->
+                            if (ch.id == targetId) {
+                                ch.copy(
+                                    customMeshId = autoMainAsset.id,
+                                    customName = autoMainAsset.name,
+                                    bodyColor = RgbColor(0.84f, 0.87f, 0.92f)
+                                )
+                            } else ch
+                        }
+                    } else cur.characters
+                } else cur.characters
+
+                cur.copy(
+                    importedMeshes = mergedMeshes,
+                    characters = updatedCharacters,
+                    activePoseId = if (autoMainAsset != null && updatedCharacters != cur.characters) null else cur.activePoseId,
+                    importError = result.errors.firstOrNull() ?: cur.importError
+                )
+            }
+        }
     }
 
     fun toggleComposePlaceholderViewer() {
@@ -494,13 +540,18 @@ class PoserViewModel : ViewModel() {
     fun removeImportedAsset(meshId: String) {
         endHistoryBatch()
         _uiState.update { cur ->
-            val removedSelected = cur.selectedProp?.customMeshId == meshId
-            if (cur.props.any { it.customMeshId == meshId }) {
+            val asset = cur.importedMeshes[meshId] ?: return@update cur
+            if (asset.isBundled) return@update cur
+            val removedSelectedProp = cur.selectedProp?.customMeshId == meshId
+            val removedSelectedChar = cur.selectedCharacter?.customMeshId == meshId
+            val removedSelected = removedSelectedProp || removedSelectedChar
+            if (cur.props.any { it.customMeshId == meshId } || cur.characters.any { it.customMeshId == meshId }) {
                 pushHistory(cur, "Delete Asset")
             }
             cur.copy(
                 importedMeshes = cur.importedMeshes - meshId,
                 props = cur.props.filterNot { it.customMeshId == meshId },
+                characters = cur.characters.filterNot { it.customMeshId == meshId },
                 selectedEntityId = if (removedSelected) null else cur.selectedEntityId,
                 selectedJoint = if (removedSelected) null else cur.selectedJoint,
                 selectedPart = if (removedSelected) SelectedPart.NOTHING else cur.selectedPart
@@ -508,10 +559,74 @@ class PoserViewModel : ViewModel() {
         }
     }
 
+    fun setAsMainModel(meshId: String) {
+        endHistoryBatch()
+        _uiState.update { cur ->
+            val asset = cur.importedMeshes[meshId] ?: return@update cur
+            val targetChar = cur.selectedCharacter ?: cur.characters.firstOrNull()
+            if (targetChar?.locked == true) return@update cur
+            pushHistory(cur, "Main: ${asset.name}")
+            val updatedChars = if (targetChar != null) {
+                cur.characters.map { ch ->
+                    if (ch.id == targetChar.id) {
+                        ch.copy(
+                            customMeshId = asset.id,
+                            customName = asset.name,
+                            bodyColor = RgbColor(0.84f, 0.87f, 0.92f)
+                        )
+                    } else ch
+                }
+            } else {
+                listOf(
+                    CharacterEntity(
+                        id = "char_${UUID.randomUUID().toString().take(8)}",
+                        bodyColor = RgbColor(0.84f, 0.87f, 0.92f),
+                        customMeshId = asset.id,
+                        customName = asset.name
+                    )
+                )
+            }
+            val newSelectedId = targetChar?.id ?: updatedChars.first().id
+            cur.copy(
+                characters = updatedChars,
+                selectedEntityId = newSelectedId,
+                selectedJoint = JointId.PELVIS,
+                selectedPart = SelectedPart.SKEL_MODEL,
+                activePoseId = null,
+                skeletonDragMode = false,
+                activeSkeletonJoint = null
+            ).withHistoryMeta()
+        }
+    }
+
+    fun addCharacterFromAsset(meshId: String) {
+        endHistoryBatch()
+        _uiState.update { cur ->
+            val asset = cur.importedMeshes[meshId] ?: return@update cur
+            pushHistory(cur, "Add ${asset.name}")
+            val offset = cur.characters.size * 0.65f
+            val newChar = CharacterEntity(
+                id = "char_${UUID.randomUUID().toString().take(8)}",
+                position = Vec3(offset, 0f, 0f),
+                bodyColor = RgbColor(0.84f, 0.87f, 0.92f),
+                customMeshId = asset.id,
+                customName = asset.name
+            )
+            cur.copy(
+                characters = cur.characters + newChar,
+                selectedEntityId = newChar.id,
+                selectedJoint = JointId.PELVIS,
+                selectedPart = SelectedPart.SKEL_MODEL,
+                skeletonDragMode = false,
+                activeSkeletonJoint = null
+            ).withHistoryMeta()
+        }
+    }
+
     fun changeModel(type: CharacterType) {
         endHistoryBatch()
         _uiState.update { cur ->
-            val targetId = cur.selectedEntityId ?: return@update cur
+            val targetId = cur.selectedCharacter?.id ?: cur.characters.firstOrNull()?.id ?: return@update cur
             pushHistory(cur, "Replace Model")
             cur.copy(
                 characters = cur.characters.map {
@@ -520,7 +635,9 @@ class PoserViewModel : ViewModel() {
                             type = type,
                             bodyShapePresetId = null,
                             bodyMeshStyleOverride = null,
-                            bodyProportionsOverride = null
+                            bodyProportionsOverride = null,
+                            customMeshId = null,
+                            customName = null
                         )
                     } else it
                 }
@@ -1048,7 +1165,15 @@ class PoserViewModel : ViewModel() {
                 SelectedPart.MODEL -> cur.selectedProp?.position ?: Vec3(0f, 0.9f, 0f)
                 SelectedPart.SKEL_MODEL, SelectedPart.CONTROL, SelectedPart.HEAD, SelectedPart.HAIR, SelectedPart.HAND -> {
                     val ch = cur.selectedCharacter
-                    if (ch != null) ch.position + Vec3(0f, 0.95f * ch.scale, 0f) else Vec3(0f, 0.95f, 0f)
+                    val customAsset = ch?.customMeshId?.let { cur.importedMeshes[it] }
+                    when {
+                        ch != null && customAsset != null -> {
+                            val liftY = customAsset.restingY * PoserGLRenderer.characterMainModelScale(customAsset) * ch.scale
+                            ch.position + Vec3(0f, liftY, 0f)
+                        }
+                        ch != null -> ch.position + Vec3(0f, 0.95f * ch.scale, 0f)
+                        else -> Vec3(0f, 0.95f, 0f)
+                    }
                 }
                 else -> Vec3(0f, 0.95f, 0f)
             }
@@ -1179,7 +1304,16 @@ class PoserViewModel : ViewModel() {
 
         val origin = when (cur.selectedPart) {
             SelectedPart.MODEL -> cur.selectedProp?.position ?: Vec3()
-            else -> cur.selectedCharacter?.position?.plus(Vec3(0f, 0.9f, 0f)) ?: Vec3()
+            else -> {
+                val ch = cur.selectedCharacter
+                val customAsset = ch?.customMeshId?.let { cur.importedMeshes[it] }
+                if (ch != null && customAsset != null) {
+                    val liftY = customAsset.restingY * PoserGLRenderer.characterMainModelScale(customAsset) * ch.scale
+                    ch.position + Vec3(0f, liftY, 0f)
+                } else {
+                    ch?.position?.plus(Vec3(0f, 0.9f, 0f)) ?: Vec3()
+                }
+            }
         }
         val p0 = Math3D.projectToScreen(origin, viewProj, viewW, viewH)
         val p1 = Math3D.projectToScreen(origin + axisVec * 0.5f, viewProj, viewW, viewH)
@@ -1270,7 +1404,7 @@ class PoserViewModel : ViewModel() {
     fun onSkeletonDrag(entityId: String, jointId: JointId, targetWorldPos: Vec3) {
         val cur = _uiState.value
         val ch = cur.characters.firstOrNull { it.id == entityId } ?: return
-        if (ch.locked) return
+        if (ch.locked || ch.customMeshId != null) return
 
         val built = SkeletonBuilder.buildCharacter(
             ch = ch,

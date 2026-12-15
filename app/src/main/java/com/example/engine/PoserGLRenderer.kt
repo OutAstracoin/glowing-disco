@@ -317,7 +317,39 @@ class PoserGLRenderer(
         var activeGizmoRotMat: FloatArray? = null
         val builtCharacters = ArrayList<Pair<CharacterEntity, BuiltCharacterScene>>(state.characters.size)
 
+        // Sync dynamically imported / prepared GLB/FBX GPU meshes
+        val staleIds = customMeshCache.keys.filter { it !in state.importedMeshes.keys }
+        staleIds.forEach { id ->
+            customMeshCache.remove(id)?.release()
+        }
+
         for (ch in state.characters) {
+            val customMeshId = ch.customMeshId
+            val customAsset = if (customMeshId != null) state.importedMeshes[customMeshId] else null
+            if (customAsset != null && customMeshId != null) {
+                val (charMat, centerWorld) = characterCustomModelMatrix(ch, customAsset)
+                val gpuMesh = customMeshCache[customMeshId]
+                    ?: GpuMesh(customAsset.meshData).also { customMeshCache[customMeshId] = it }
+                val isSel = !state.previewMode && state.selectedEntityId == ch.id &&
+                    state.selectedPart == SelectedPart.SKEL_MODEL
+                GLES30.glDisable(GLES30.GL_CULL_FACE)
+                drawMeshLit(
+                    mesh = gpuMesh,
+                    model = charMat,
+                    color = ch.bodyColor,
+                    highlight = if (isSel) 1f else 0f
+                )
+                GLES30.glEnable(GLES30.GL_CULL_FACE)
+                if (!state.previewMode && !state.skeletonDragMode && state.selectedEntityId == ch.id) {
+                    activeGizmoPos = centerWorld
+                    activeGizmoRotMat = Math3D.rotateEulerDeg(
+                        Math3D.translate(Math3D.identity(), centerWorld.x, centerWorld.y, centerWorld.z),
+                        ch.rotationEuler.x, ch.rotationEuler.y, ch.rotationEuler.z
+                    )
+                }
+                continue
+            }
+
             val built = SkeletonBuilder.buildCharacter(
                 ch = ch,
                 showSportswear = state.showSportswear,
@@ -367,12 +399,6 @@ class PoserGLRenderer(
                     else -> Unit
                 }
             }
-        }
-
-        // Sync dynamically imported GLB/FBX GPU meshes
-        val staleIds = customMeshCache.keys.filter { it !in state.importedMeshes.keys }
-        staleIds.forEach { id ->
-            customMeshCache.remove(id)?.release()
         }
 
         // Draw Props
@@ -567,6 +593,7 @@ class PoserGLRenderer(
             var bestHandleT = Float.MAX_VALUE
             val zoomScale = (state.camera.distance / 3.8f).coerceIn(0.75f, 1.8f)
             for (ch in state.characters) {
+                if (ch.customMeshId != null) continue
                 val built = SkeletonBuilder.buildCharacter(
                     ch, state.showSportswear, state.selectedEntityId, state.selectedJoint, state.selectedPart
                 )
@@ -631,8 +658,19 @@ class PoserGLRenderer(
             }
         }
 
-        // 3. Check Character joints/parts
+        // 3. Check Character joints/parts (or custom FBX/GLB main models)
         for (ch in state.characters) {
+            val customMeshId = ch.customMeshId
+            val customAsset = if (customMeshId != null) state.importedMeshes[customMeshId] else null
+            if (customAsset != null) {
+                val (charMat, _) = characterCustomModelMatrix(ch, customAsset)
+                val t = Math3D.intersectRayOBB(ray, charMat, customAsset.halfExtents)
+                if (t != null && t < closestT) {
+                    closestT = t
+                    bestHit = PickHit.CharacterPart(ch.id, SelectedPart.SKEL_MODEL, JointId.PELVIS)
+                }
+                continue
+            }
             val built = SkeletonBuilder.buildCharacter(
                 ch, state.showSportswear, state.selectedEntityId, state.selectedJoint, state.selectedPart
             )
@@ -723,6 +761,15 @@ class PoserGLRenderer(
             }
             SelectedPart.SKEL_MODEL, SelectedPart.CONTROL, SelectedPart.HAND, SelectedPart.HEAD, SelectedPart.HAIR -> {
                 val ch = state.characters.firstOrNull { it.id == state.selectedEntityId } ?: return null
+                val customAsset = ch.customMeshId?.let { state.importedMeshes[it] }
+                if (customAsset != null) {
+                    val (_, centerWorld) = characterCustomModelMatrix(ch, customAsset)
+                    val m = Math3D.rotateEulerDeg(
+                        Math3D.translate(Math3D.identity(), centerWorld.x, centerWorld.y, centerWorld.z),
+                        ch.rotationEuler.x, ch.rotationEuler.y, ch.rotationEuler.z
+                    )
+                    return centerWorld to m
+                }
                 if (state.selectedPart == SelectedPart.SKEL_MODEL) {
                     val p = ch.position + Vec3(0f, 0.9f * ch.scale, 0f)
                     val m = Math3D.rotateEulerDeg(
@@ -742,6 +789,26 @@ class PoserGLRenderer(
     }
 
     companion object {
+        fun characterMainModelScale(asset: ImportedMeshAsset): Float {
+            val fullHeight = (asset.halfExtents.y * 2f).coerceAtLeast(0.1f)
+            return (1.68f / fullHeight).coerceIn(0.85f, 1.35f)
+        }
+
+        fun characterCustomModelMatrix(
+            ch: CharacterEntity,
+            asset: ImportedMeshAsset
+        ): Pair<FloatArray, Vec3> {
+            val baseScale = characterMainModelScale(asset)
+            val totalScale = baseScale * ch.scale
+            val liftY = asset.restingY * totalScale
+            val centerWorld = ch.position + Vec3(0f, liftY, 0f)
+            var m = Math3D.identity()
+            m = Math3D.translate(m, ch.position.x, ch.position.y, ch.position.z)
+            m = Math3D.rotateEulerDeg(m, ch.rotationEuler.x, ch.rotationEuler.y, ch.rotationEuler.z)
+            m = Math3D.translate(m, 0f, liftY, 0f)
+            m = Math3D.scale(m, totalScale, totalScale, totalScale)
+            return m to centerWorld
+        }
         fun computeCameraPosition(cam: CameraSettings): Vec3 {
             val az = cam.azimuthDeg * PI.toFloat() / 180f
             val el = cam.elevationDeg * PI.toFloat() / 180f
