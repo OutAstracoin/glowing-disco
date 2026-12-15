@@ -1,5 +1,7 @@
 package com.example.model
 
+import com.example.i18n.StudioStrings
+
 data class Vec3(
     val x: Float = 0f,
     val y: Float = 0f,
@@ -76,8 +78,15 @@ data class CharacterEntity(
     val rightHand: HandFingerState = HandFingerState(),
     val bodyShapePresetId: String? = null,
     val bodyMeshStyleOverride: BodyMeshStyle? = null,
-    val bodyProportionsOverride: BodyProportions? = null
+    val bodyProportionsOverride: BodyProportions? = null,
+    val customMeshId: String? = null,
+    val customName: String? = null
 ) {
+    val isCustomMainModel: Boolean
+        get() = customMeshId != null
+
+    fun displayName(strings: StudioStrings): String = customName ?: type.label(strings)
+
     val effectiveMeshStyle: BodyMeshStyle
         get() = bodyMeshStyleOverride
             ?: PosePresets.bodyShapePresetById(bodyShapePresetId)?.meshStyle

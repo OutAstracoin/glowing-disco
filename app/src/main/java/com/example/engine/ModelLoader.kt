@@ -32,7 +32,14 @@ data class ImportedMeshAsset(
     val restingY: Float,
     val vertexCount: Int,
     val triangleCount: Int,
-    val sourceSizeBytes: Long
+    val sourceSizeBytes: Long,
+    val isBundled: Boolean = false,
+    val assetPath: String? = null
+)
+
+data class PreparedModelsLoadResult(
+    val assets: List<ImportedMeshAsset>,
+    val errors: List<String>
 )
 
 object ModelLoader {
@@ -74,7 +81,79 @@ object ModelLoader {
         parseBytes(bytes, rawName)
     }
 
-    fun parseBytes(bytes: ByteArray, fileName: String): ImportedMeshAsset {
+    fun loadFromAssetsFolder(
+        context: Context,
+        rootFolder: String = "models"
+    ): PreparedModelsLoadResult {
+        val loaded = ArrayList<ImportedMeshAsset>()
+        val errors = ArrayList<String>()
+        val assetManager = context.assets
+
+        fun scan(dirPath: String) {
+            val entries = try {
+                assetManager.list(dirPath)?.sorted() ?: emptyList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+            for (entry in entries) {
+                val childPath = if (dirPath.isEmpty()) entry else "$dirPath/$entry"
+                val ext = entry.substringAfterLast('.', "").lowercase()
+                val subEntries = try {
+                    assetManager.list(childPath)
+                } catch (_: Exception) {
+                    null
+                }
+                if (subEntries != null && subEntries.isNotEmpty()) {
+                    scan(childPath)
+                } else if (ext == "glb" || ext == "fbx") {
+                    runCatching {
+                        assetManager.open(childPath).use { input ->
+                            val out = ByteArrayOutputStream()
+                            val buf = ByteArray(16 * 1024)
+                            var total = 0L
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                total += read
+                                if (total > MAX_IMPORT_BYTES) {
+                                    throw IllegalArgumentException("\"$entry\" exceeds 48 MB limit.")
+                                }
+                                out.write(buf, 0, read)
+                            }
+                            out.toByteArray()
+                        }
+                    }.mapCatching { bytes ->
+                        if (bytes.isEmpty()) {
+                            throw IllegalArgumentException("Prepared file \"$entry\" is empty.")
+                        }
+                        parseBytes(
+                            bytes = bytes,
+                            fileName = entry,
+                            isBundled = true,
+                            assetPath = childPath,
+                            stableId = "prepared_$childPath"
+                        )
+                    }.fold(
+                        onSuccess = { loaded.add(it) },
+                        onFailure = { err ->
+                            errors.add("$entry: ${err.message ?: "Failed to load model"}")
+                        }
+                    )
+                }
+            }
+        }
+
+        scan(rootFolder)
+        return PreparedModelsLoadResult(assets = loaded, errors = errors)
+    }
+
+    fun parseBytes(
+        bytes: ByteArray,
+        fileName: String,
+        isBundled: Boolean = false,
+        assetPath: String? = null,
+        stableId: String? = null
+    ): ImportedMeshAsset {
         val cleanName = fileName.substringBeforeLast('.').ifBlank { fileName }
         val ext = fileName.substringAfterLast('.', "").lowercase()
 
@@ -111,7 +190,10 @@ object ModelLoader {
             name = cleanName,
             format = format,
             builder = built,
-            sourceSizeBytes = bytes.size.toLong()
+            sourceSizeBytes = bytes.size.toLong(),
+            isBundled = isBundled,
+            assetPath = assetPath,
+            stableId = stableId
         )
     }
 
@@ -1150,7 +1232,10 @@ object ModelLoader {
         name: String,
         format: ModelFormat,
         builder: RawMeshBuilder,
-        sourceSizeBytes: Long
+        sourceSizeBytes: Long,
+        isBundled: Boolean = false,
+        assetPath: String? = null,
+        stableId: String? = null
     ): ImportedMeshAsset {
         val verts = builder.toVertexFloatArray()
         val idx = builder.toIndexIntArray()
@@ -1214,7 +1299,7 @@ object ModelLoader {
         )
 
         return ImportedMeshAsset(
-            id = "mesh_${UUID.randomUUID().toString().take(8)}",
+            id = stableId ?: "mesh_${UUID.randomUUID().toString().take(8)}",
             name = name,
             format = format,
             meshData = meshData,
@@ -1222,7 +1307,9 @@ object ModelLoader {
             restingY = hy,
             vertexCount = vertCount,
             triangleCount = idx.size / 3,
-            sourceSizeBytes = sourceSizeBytes
+            sourceSizeBytes = sourceSizeBytes,
+            isBundled = isBundled,
+            assetPath = assetPath
         )
     }
 
