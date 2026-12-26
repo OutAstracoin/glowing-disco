@@ -18,7 +18,8 @@ android {
 
     signingConfigs {
         create("debugConfig") {
-            storeFile = file("${rootDir}/debug.keystore")
+            storeFile = rootProject.file("debug.keystore").takeIf { it.isFile }
+                ?: signingConfigs.getByName("debug").storeFile
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
