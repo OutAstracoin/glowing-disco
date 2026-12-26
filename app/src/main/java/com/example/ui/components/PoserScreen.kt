@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material3.ButtonDefaults
@@ -67,6 +68,7 @@ import com.example.model.RendererMode
 import com.example.model.SelectedPart
 import com.example.model.SideMenu
 import com.example.model.Vec3
+import com.example.ui.theme.DangerRed
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioCyan
@@ -318,6 +320,26 @@ fun PoserScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            }
+                            val hudJoint = uiState.activeSkeletonJoint ?: uiState.selectedJoint
+                            val hudChar = uiState.selectedCharacter
+                            if (hudJoint != null && hudChar != null) {
+                                val hudLocked = hudJoint in hudChar.lockedJoints
+                                IconButton(
+                                    onClick = { viewModel.toggleJointLock(hudJoint) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("skeleton_drag_lock_joint_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (hudLocked) Icons.Filled.Lock else Icons.Filled.LockOpen,
+                                        contentDescription = stringResource(
+                                            if (hudLocked) R.string.cd_unlock_joint else R.string.cd_lock_joint
+                                        ),
+                                        tint = if (hudLocked) DangerRed else TextPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                             IconButton(
                                 onClick = viewModel::resetAllJoints,
@@ -682,7 +704,13 @@ fun PoserScreen(
                                         onEndHistory = viewModel::endHistoryBatch,
                                         onMirrorPose = viewModel::mirrorPose,
                                         onSnapToFloor = viewModel::snapSelectedToFloor,
-                                        onToggleConstraints = viewModel::toggleJointConstraints
+                                        onToggleConstraints = viewModel::toggleJointConstraints,
+                                        onToggleJointLock = viewModel::toggleJointLock,
+                                        onToggleJointAxisLock = viewModel::toggleJointAxisLock,
+                                        onUnlockAllJoints = viewModel::unlockAllJoints,
+                                        onSetCustomJointLimit = viewModel::setCustomJointLimit,
+                                        onResetCustomJointLimit = viewModel::resetCustomJointLimit,
+                                        onResetAllCustomJointLimits = viewModel::resetAllCustomJointLimits
                                     )
                                 }
                                 SideMenu.IMPORT_MODEL_MENU -> ImportModelPanel(

@@ -241,7 +241,17 @@ data class StudioStrings(
     val wasmInitializingGl: String,
     val wasmLoadingModel: String,
     val wasmLoadTimeout: String,
-    val retryMeshView: String
+    val retryMeshView: String,
+    val lockJoint: String,
+    val unlockJoint: String,
+    val jointLocked: String,
+    val unlockAllJoints: String,
+    val axisLocksLabel: String,
+    val customLimitsTitle: String,
+    val customLimitBadge: String,
+    val resetLimit: String,
+    val resetAllLimits: String,
+    val minMaxLabel: String
 )
 
 object Localization {
@@ -480,7 +490,17 @@ object Localization {
         wasmInitializingGl = "Initializing WebGL2 renderer...",
         wasmLoadingModel = "Loading complex model...",
         wasmLoadTimeout = "Mesh View took too long to respond on this model. Retry or switch to Native 3D.",
-        retryMeshView = "Retry Mesh View"
+        retryMeshView = "Retry Mesh View",
+        lockJoint = "Lock Joint",
+        unlockJoint = "Unlock Joint",
+        jointLocked = "Locked",
+        unlockAllJoints = "Unlock All",
+        axisLocksLabel = "Axis Lock",
+        customLimitsTitle = "Rotation Limits",
+        customLimitBadge = "Custom",
+        resetLimit = "Reset Limit",
+        resetAllLimits = "Reset All Limits",
+        minMaxLabel = "Min / Max"
     )
 
     private val zh = StudioStrings(
@@ -718,7 +738,17 @@ object Localization {
         wasmInitializingGl = "正在初始化 WebGL2 渲染器...",
         wasmLoadingModel = "正在加载复杂模型...",
         wasmLoadTimeout = "网格视图响应超时，请重试或切换回原生 3D 渲染器。",
-        retryMeshView = "重试网格视图"
+        retryMeshView = "重试网格视图",
+        lockJoint = "锁定关节",
+        unlockJoint = "解锁关节",
+        jointLocked = "已锁定",
+        unlockAllJoints = "全部解锁",
+        axisLocksLabel = "轴向锁定",
+        customLimitsTitle = "旋转限位范围",
+        customLimitBadge = "自定义",
+        resetLimit = "重置限位",
+        resetAllLimits = "重置全部限位",
+        minMaxLabel = "最小 / 最大"
     )
 
     private val ja = StudioStrings(
@@ -956,7 +986,17 @@ object Localization {
         wasmInitializingGl = "WebGL2 レンダラーを初期化中...",
         wasmLoadingModel = "複雑なモデルを読込中...",
         wasmLoadTimeout = "メッシュビューの応答がタイムアウトしました。再試行またはネイティブ 3D に切り替えてください。",
-        retryMeshView = "メッシュビューを再試行"
+        retryMeshView = "メッシュビューを再試行",
+        lockJoint = "関節をロック",
+        unlockJoint = "ロック解除",
+        jointLocked = "ロック中",
+        unlockAllJoints = "すべて解除",
+        axisLocksLabel = "軸ロック",
+        customLimitsTitle = "回転リミット",
+        customLimitBadge = "カスタム",
+        resetLimit = "制限をリセット",
+        resetAllLimits = "すべてリセット",
+        minMaxLabel = "最小 / 最大"
     )
 
     fun forLanguage(lang: AppLanguage): StudioStrings = when (lang) {

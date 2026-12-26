@@ -1,24 +1,91 @@
 package com.example.model
 
 /**
+ * Per-axis rotation lock flags for a single skeleton joint.
+ * Locked axes remain frozen during IK solving, gizmo rotation, and manual slider adjustments.
+ */
+data class JointAxisLock(
+    val x: Boolean = false,
+    val y: Boolean = false,
+    val z: Boolean = false
+) {
+    val allLocked: Boolean get() = x && y && z
+    val anyLocked: Boolean get() = x || y || z
+
+    fun isLocked(axis: Int): Boolean = when (axis) {
+        0 -> x
+        1 -> y
+        else -> z
+    }
+
+    fun toggle(axis: Int): JointAxisLock = when (axis) {
+        0 -> copy(x = !x)
+        1 -> copy(y = !y)
+        else -> copy(z = !z)
+    }
+
+    fun apply(previous: Vec3, candidate: Vec3): Vec3 = Vec3(
+        if (x) previous.x else candidate.x,
+        if (y) previous.y else candidate.y,
+        if (z) previous.z else candidate.z
+    )
+}
+
+/**
  * Anatomical Euler (YXZ degrees) rotation constraints for all 19 skeleton joints.
- * Keeps IK dragging, gizmo rotation, and manual sliders inside natural human ranges
- * while still allowing dramatic action poses when needed.
+ * Supports both built-in human range defaults and per-character custom overrides.
  */
 data class JointLimit(
     val min: Vec3,
     val max: Vec3
 ) {
-    fun clamp(euler: Vec3): Vec3 = Vec3(
-        euler.x.coerceIn(min.x, max.x),
-        euler.y.coerceIn(min.y, max.y),
-        euler.z.coerceIn(min.z, max.z)
+    fun normalized(): JointLimit = JointLimit(
+        min = Vec3(
+            minOf(min.x, max.x).coerceIn(-180f, 180f),
+            minOf(min.y, max.y).coerceIn(-180f, 180f),
+            minOf(min.z, max.z).coerceIn(-180f, 180f)
+        ),
+        max = Vec3(
+            maxOf(min.x, max.x).coerceIn(-180f, 180f),
+            maxOf(min.y, max.y).coerceIn(-180f, 180f),
+            maxOf(min.z, max.z).coerceIn(-180f, 180f)
+        )
     )
 
-    fun isNearLimit(euler: Vec3, marginDeg: Float = 1.5f): Boolean =
-        euler.x <= min.x + marginDeg || euler.x >= max.x - marginDeg ||
-            euler.y <= min.y + marginDeg || euler.y >= max.y - marginDeg ||
-            euler.z <= min.z + marginDeg || euler.z >= max.z - marginDeg
+    fun clamp(euler: Vec3): Vec3 {
+        val n = normalized()
+        return Vec3(
+            euler.x.coerceIn(n.min.x, n.max.x),
+            euler.y.coerceIn(n.min.y, n.max.y),
+            euler.z.coerceIn(n.min.z, n.max.z)
+        )
+    }
+
+    fun axisRange(axis: Int): ClosedFloatingPointRange<Float> {
+        val n = normalized()
+        return when (axis) {
+            0 -> n.min.x..n.max.x
+            1 -> n.min.y..n.max.y
+            else -> n.min.z..n.max.z
+        }
+    }
+
+    fun withAxisRange(axis: Int, minDeg: Float, maxDeg: Float): JointLimit {
+        val lo = minOf(minDeg, maxDeg).coerceIn(-180f, 180f)
+        val hi = maxOf(minDeg, maxDeg).coerceIn(-180f, 180f)
+        return when (axis) {
+            0 -> copy(min = min.copy(x = lo), max = max.copy(x = hi))
+            1 -> copy(min = min.copy(y = lo), max = max.copy(y = hi))
+            else -> copy(min = min.copy(z = lo), max = max.copy(z = hi))
+        }
+    }
+
+    fun isNearLimit(euler: Vec3, marginDeg: Float = 1.5f): Boolean {
+        val n = normalized()
+        return euler.x <= n.min.x + marginDeg || euler.x >= n.max.x - marginDeg ||
+            euler.y <= n.min.y + marginDeg || euler.y >= n.max.y - marginDeg ||
+            euler.z <= n.min.z + marginDeg || euler.z >= n.max.z - marginDeg
+    }
 }
 
 object JointConstraints {
@@ -53,20 +120,45 @@ object JointConstraints {
         JointId.R_FOOT to JointLimit(Vec3(-45f, -35f, -28f), Vec3(55f, 35f, 28f))
     )
 
-    private val freeLimit = JointLimit(Vec3(-180f, -180f, -180f), Vec3(180f, 180f, 180f))
+    val freeLimit = JointLimit(Vec3(-180f, -180f, -180f), Vec3(180f, 180f, 180f))
 
-    fun limitFor(jointId: JointId, enforce: Boolean = true): JointLimit =
-        if (enforce) limits[jointId] ?: freeLimit else freeLimit
+    fun defaultLimitFor(jointId: JointId): JointLimit = limits[jointId] ?: freeLimit
 
-    fun clamp(jointId: JointId, eulerDeg: Vec3, enforce: Boolean = true): Vec3 =
-        limitFor(jointId, enforce).clamp(eulerDeg)
-
-    fun axisRange(jointId: JointId, axis: Int, enforce: Boolean = true): ClosedFloatingPointRange<Float> {
-        val l = limitFor(jointId, enforce)
-        return when (axis) {
-            0 -> l.min.x..l.max.x
-            1 -> l.min.y..l.max.y
-            else -> l.min.z..l.max.z
-        }
+    fun limitFor(
+        jointId: JointId,
+        enforce: Boolean = true,
+        customLimits: Map<JointId, JointLimit> = emptyMap()
+    ): JointLimit {
+        customLimits[jointId]?.let { return it.normalized() }
+        return if (enforce) defaultLimitFor(jointId) else freeLimit
     }
+
+    fun clamp(
+        jointId: JointId,
+        eulerDeg: Vec3,
+        enforce: Boolean = true,
+        customLimits: Map<JointId, JointLimit> = emptyMap()
+    ): Vec3 = limitFor(jointId, enforce, customLimits).clamp(eulerDeg)
+
+    fun applyConstraintsAndLocks(
+        jointId: JointId,
+        previousEulerDeg: Vec3,
+        candidateEulerDeg: Vec3,
+        enforce: Boolean = true,
+        lockedJoints: Set<JointId> = emptySet(),
+        axisLocks: Map<JointId, JointAxisLock> = emptyMap(),
+        customLimits: Map<JointId, JointLimit> = emptyMap()
+    ): Vec3 {
+        if (jointId in lockedJoints) return previousEulerDeg
+        val clamped = clamp(jointId, candidateEulerDeg, enforce, customLimits)
+        val axisLock = axisLocks[jointId] ?: return clamped
+        return axisLock.apply(previousEulerDeg, clamped)
+    }
+
+    fun axisRange(
+        jointId: JointId,
+        axis: Int,
+        enforce: Boolean = true,
+        customLimits: Map<JointId, JointLimit> = emptyMap()
+    ): ClosedFloatingPointRange<Float> = limitFor(jointId, enforce, customLimits).axisRange(axis)
 }

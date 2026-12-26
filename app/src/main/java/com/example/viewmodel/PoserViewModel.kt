@@ -31,8 +31,10 @@ import com.example.model.CharacterType
 import com.example.model.ExtraLightEntity
 import com.example.model.HairStyle
 import com.example.model.HandFingerState
+import com.example.model.JointAxisLock
 import com.example.model.JointConstraints
 import com.example.model.JointId
+import com.example.model.JointLimit
 import com.example.model.LightSettings
 import com.example.model.ManipulatorMode
 import com.example.model.PbrMaterial
@@ -833,9 +835,17 @@ class PoserViewModel : ViewModel() {
                 activePoseId = "preset_$poseIndex",
                 characters = cur.characters.map {
                     if (it.id == ch.id) {
+                        val mergedRotations = mergeRespectingLocks(
+                            current = it.jointRotations,
+                            target = preset.jointRotations,
+                            enforce = cur.enforceJointConstraints,
+                            lockedJoints = it.lockedJoints,
+                            axisLocks = it.jointAxisLocks,
+                            customLimits = it.customJointLimits
+                        )
                         it.copy(
-                            pelvisOffsetY = preset.pelvisOffsetY,
-                            jointRotations = preset.jointRotations
+                            pelvisOffsetY = if (JointId.PELVIS in it.lockedJoints) it.pelvisOffsetY else preset.pelvisOffsetY,
+                            jointRotations = mergedRotations
                         )
                     } else it
                 }
@@ -893,9 +903,17 @@ class PoserViewModel : ViewModel() {
                 activePoseId = stance.id,
                 characters = cur.characters.map {
                     if (it.id == ch.id) {
+                        val mergedRotations = mergeRespectingLocks(
+                            current = it.jointRotations,
+                            target = stance.jointRotations,
+                            enforce = cur.enforceJointConstraints,
+                            lockedJoints = it.lockedJoints,
+                            axisLocks = it.jointAxisLocks,
+                            customLimits = it.customJointLimits
+                        )
                         it.copy(
-                            pelvisOffsetY = stance.pelvisOffsetY,
-                            jointRotations = stance.jointRotations
+                            pelvisOffsetY = if (JointId.PELVIS in it.lockedJoints) it.pelvisOffsetY else stance.pelvisOffsetY,
+                            jointRotations = mergedRotations
                         )
                     } else it
                 }
@@ -1241,19 +1259,170 @@ class PoserViewModel : ViewModel() {
         }
     }
 
-    fun setJointRotation(jointId: JointId, eulerDeg: Vec3) {
+    fun toggleJointLock(jointId: JointId) {
+        endHistoryBatch()
         _uiState.update { cur ->
             val selId = cur.selectedEntityId ?: return@update cur
             val ch = cur.characters.firstOrNull { it.id == selId } ?: return@update cur
             if (ch.locked) return@update cur
-            val clamped = JointConstraints.clamp(jointId, eulerDeg, cur.enforceJointConstraints)
+            val locking = jointId !in ch.lockedJoints
+            pushHistory(cur, if (locking) "Lock ${jointId.label}" else "Unlock ${jointId.label}")
+            val nextLocks = if (locking) ch.lockedJoints + jointId else ch.lockedJoints - jointId
+            cur.copy(
+                characters = cur.characters.map {
+                    if (it.id == selId) it.copy(lockedJoints = nextLocks) else it
+                }
+            ).withHistoryMeta()
+        }
+    }
+
+    fun toggleJointAxisLock(jointId: JointId, axis: Int) {
+        endHistoryBatch()
+        _uiState.update { cur ->
+            val selId = cur.selectedEntityId ?: return@update cur
+            val ch = cur.characters.firstOrNull { it.id == selId } ?: return@update cur
+            if (ch.locked) return@update cur
+            val currentLock = ch.jointAxisLocks[jointId] ?: JointAxisLock()
+            val updatedLock = currentLock.toggle(axis)
+            val axisLabel = when (axis) { 0 -> "X"; 1 -> "Y"; else -> "Z" }
+            pushHistory(
+                cur,
+                if (updatedLock.isLocked(axis)) "Lock ${jointId.label} $axisLabel" else "Unlock ${jointId.label} $axisLabel"
+            )
+            val nextAxisLocks = ch.jointAxisLocks.toMutableMap().apply {
+                if (updatedLock.anyLocked) put(jointId, updatedLock) else remove(jointId)
+            }
+            cur.copy(
+                characters = cur.characters.map {
+                    if (it.id == selId) it.copy(jointAxisLocks = nextAxisLocks) else it
+                }
+            ).withHistoryMeta()
+        }
+    }
+
+    fun unlockAllJoints() {
+        endHistoryBatch()
+        _uiState.update { cur ->
+            val selId = cur.selectedEntityId ?: return@update cur
+            val ch = cur.characters.firstOrNull { it.id == selId } ?: return@update cur
+            if (ch.locked || (ch.lockedJoints.isEmpty() && ch.jointAxisLocks.isEmpty())) return@update cur
+            pushHistory(cur, "Unlock All Joints")
+            cur.copy(
+                characters = cur.characters.map {
+                    if (it.id == selId) it.copy(lockedJoints = emptySet(), jointAxisLocks = emptyMap()) else it
+                }
+            ).withHistoryMeta()
+        }
+    }
+
+    fun setCustomJointLimit(jointId: JointId, limit: JointLimit) {
+        _uiState.update { cur ->
+            val selId = cur.selectedEntityId ?: return@update cur
+            val ch = cur.characters.firstOrNull { it.id == selId } ?: return@update cur
+            if (ch.locked) return@update cur
+            val normalized = limit.normalized()
+            val nextLimits = ch.customJointLimits.toMutableMap().apply {
+                put(jointId, normalized)
+            }
+            val currentRot = ch.jointRotations[jointId] ?: Vec3()
+            val clampedRot = normalized.clamp(currentRot)
+            val nextRotations = if (clampedRot != currentRot) {
+                ch.jointRotations.toMutableMap().apply { put(jointId, clampedRot) }
+            } else {
+                ch.jointRotations
+            }
+            cur.copy(
+                characters = cur.characters.map {
+                    if (it.id == selId) it.copy(
+                        customJointLimits = nextLimits,
+                        jointRotations = nextRotations
+                    ) else it
+                }
+            )
+        }
+    }
+
+    fun resetCustomJointLimit(jointId: JointId) {
+        endHistoryBatch()
+        _uiState.update { cur ->
+            val selId = cur.selectedEntityId ?: return@update cur
+            val ch = cur.characters.firstOrNull { it.id == selId } ?: return@update cur
+            if (ch.locked || jointId !in ch.customJointLimits) return@update cur
+            pushHistory(cur, "Reset Limit: ${jointId.label}")
+            val nextLimits = ch.customJointLimits.toMutableMap().apply { remove(jointId) }
+            cur.copy(
+                characters = cur.characters.map {
+                    if (it.id == selId) it.copy(customJointLimits = nextLimits) else it
+                }
+            ).withHistoryMeta()
+        }
+    }
+
+    fun resetAllCustomJointLimits() {
+        endHistoryBatch()
+        _uiState.update { cur ->
+            val selId = cur.selectedEntityId ?: return@update cur
+            val ch = cur.characters.firstOrNull { it.id == selId } ?: return@update cur
+            if (ch.locked || ch.customJointLimits.isEmpty()) return@update cur
+            pushHistory(cur, "Reset All Limits")
+            cur.copy(
+                characters = cur.characters.map {
+                    if (it.id == selId) it.copy(customJointLimits = emptyMap()) else it
+                }
+            ).withHistoryMeta()
+        }
+    }
+
+    private fun mergeRespectingLocks(
+        current: Map<JointId, Vec3>,
+        target: Map<JointId, Vec3>,
+        enforce: Boolean,
+        lockedJoints: Set<JointId>,
+        axisLocks: Map<JointId, JointAxisLock>,
+        customLimits: Map<JointId, JointLimit>
+    ): Map<JointId, Vec3> {
+        val result = HashMap<JointId, Vec3>()
+        for (id in JointId.entries) {
+            val prev = current[id] ?: Vec3()
+            val candidate = target[id] ?: Vec3()
+            val resolved = JointConstraints.applyConstraintsAndLocks(
+                jointId = id,
+                previousEulerDeg = prev,
+                candidateEulerDeg = candidate,
+                enforce = enforce,
+                lockedJoints = lockedJoints,
+                axisLocks = axisLocks,
+                customLimits = customLimits
+            )
+            if (resolved.x != 0f || resolved.y != 0f || resolved.z != 0f || id in current || id in target) {
+                result[id] = resolved
+            }
+        }
+        return result
+    }
+
+    fun setJointRotation(jointId: JointId, eulerDeg: Vec3) {
+        _uiState.update { cur ->
+            val selId = cur.selectedEntityId ?: return@update cur
+            val ch = cur.characters.firstOrNull { it.id == selId } ?: return@update cur
+            if (ch.locked || jointId in ch.lockedJoints) return@update cur
+            val prev = ch.jointRotations[jointId] ?: Vec3()
+            val resolved = JointConstraints.applyConstraintsAndLocks(
+                jointId = jointId,
+                previousEulerDeg = prev,
+                candidateEulerDeg = eulerDeg,
+                enforce = cur.enforceJointConstraints,
+                lockedJoints = ch.lockedJoints,
+                axisLocks = ch.jointAxisLocks,
+                customLimits = ch.customJointLimits
+            )
             cur.copy(
                 selectedJoint = jointId,
                 activePoseId = null,
                 characters = cur.characters.map {
                     if (it.id == selId) {
                         val updated = it.jointRotations.toMutableMap().apply {
-                            put(jointId, clamped)
+                            put(jointId, resolved)
                         }
                         it.copy(jointRotations = updated)
                     } else it
@@ -1267,20 +1436,30 @@ class PoserViewModel : ViewModel() {
         _uiState.update { cur ->
             val selId = cur.selectedEntityId ?: return@update cur
             val ch = cur.characters.firstOrNull { it.id == selId } ?: return@update cur
-            if (ch.locked) return@update cur
+            if (ch.locked || jointId in ch.lockedJoints) return@update cur
             val defaultRot = if (ch.isCustomMainModel) {
                 Vec3()
             } else {
                 PosePresets.bodyPoses[0].jointRotations[jointId] ?: Vec3()
             }
-            if ((ch.jointRotations[jointId] ?: Vec3()) == defaultRot) return@update cur
+            val prev = ch.jointRotations[jointId] ?: Vec3()
+            val resolved = JointConstraints.applyConstraintsAndLocks(
+                jointId = jointId,
+                previousEulerDeg = prev,
+                candidateEulerDeg = defaultRot,
+                enforce = cur.enforceJointConstraints,
+                lockedJoints = ch.lockedJoints,
+                axisLocks = ch.jointAxisLocks,
+                customLimits = ch.customJointLimits
+            )
+            if (prev == resolved) return@update cur
             pushHistory(cur, "Reset ${jointId.label}")
             cur.copy(
                 activePoseId = null,
                 characters = cur.characters.map {
                     if (it.id == selId) {
                         val updated = it.jointRotations.toMutableMap().apply {
-                            put(jointId, defaultRot)
+                            put(jointId, resolved)
                         }
                         it.copy(jointRotations = updated)
                     } else it
@@ -1296,12 +1475,21 @@ class PoserViewModel : ViewModel() {
             _uiState.update { cur ->
                 val target = cur.characters.firstOrNull { it.id == ch.id } ?: return@update cur
                 if (target.locked) return@update cur
-                if (target.pelvisOffsetY == 0f && target.jointRotations.isEmpty()) return@update cur
+                val mergedRotations = mergeRespectingLocks(
+                    current = target.jointRotations,
+                    target = emptyMap(),
+                    enforce = cur.enforceJointConstraints,
+                    lockedJoints = target.lockedJoints,
+                    axisLocks = target.jointAxisLocks,
+                    customLimits = target.customJointLimits
+                )
+                val nextPelvisY = if (JointId.PELVIS in target.lockedJoints) target.pelvisOffsetY else 0f
+                if (target.pelvisOffsetY == nextPelvisY && target.jointRotations == mergedRotations) return@update cur
                 pushHistory(cur, "Reset Pose")
                 cur.copy(
                     activePoseId = null,
                     characters = cur.characters.map {
-                        if (it.id == target.id) it.copy(pelvisOffsetY = 0f, jointRotations = emptyMap()) else it
+                        if (it.id == target.id) it.copy(pelvisOffsetY = nextPelvisY, jointRotations = mergedRotations) else it
                     }
                 ).withHistoryMeta()
             }
@@ -1465,15 +1653,23 @@ class PoserViewModel : ViewModel() {
                 JointId.L_FOOT to JointId.R_FOOT
             )
             val src = ch.jointRotations
-            val dst = HashMap<JointId, Vec3>()
+            val mirrored = HashMap<JointId, Vec3>()
             fun flip(v: Vec3) = Vec3(v.x, -v.y, -v.z)
             listOf(JointId.PELVIS, JointId.SPINE, JointId.CHEST, JointId.NECK, JointId.HEAD).forEach { id ->
-                src[id]?.let { dst[id] = flip(it) }
+                src[id]?.let { mirrored[id] = flip(it) }
             }
             pairs.forEach { (l, r) ->
-                src[l]?.let { dst[r] = flip(it) }
-                src[r]?.let { dst[l] = flip(it) }
+                src[l]?.let { mirrored[r] = flip(it) }
+                src[r]?.let { mirrored[l] = flip(it) }
             }
+            val dst = mergeRespectingLocks(
+                current = src,
+                target = mirrored,
+                enforce = cur.enforceJointConstraints,
+                lockedJoints = ch.lockedJoints,
+                axisLocks = ch.jointAxisLocks,
+                customLimits = ch.customJointLimits
+            )
             cur.copy(
                 characters = cur.characters.map {
                     if (it.id == ch.id) it.copy(
@@ -1956,11 +2152,19 @@ class PoserViewModel : ViewModel() {
                         s.copy(
                             activePoseId = null,
                             characters = s.characters.map { ch ->
-                                if (ch.id == selId) {
+                                if (ch.id == selId && jId !in ch.lockedJoints) {
                                     val prev = ch.jointRotations[jId] ?: Vec3()
-                                    val clamped = JointConstraints.clamp(jId, prev + rotDelta, s.enforceJointConstraints)
+                                    val resolved = JointConstraints.applyConstraintsAndLocks(
+                                        jointId = jId,
+                                        previousEulerDeg = prev,
+                                        candidateEulerDeg = prev + rotDelta,
+                                        enforce = s.enforceJointConstraints,
+                                        lockedJoints = ch.lockedJoints,
+                                        axisLocks = ch.jointAxisLocks,
+                                        customLimits = ch.customJointLimits
+                                    )
                                     val updated = ch.jointRotations.toMutableMap().apply {
-                                        put(jId, clamped)
+                                        put(jId, resolved)
                                     }
                                     ch.copy(jointRotations = updated)
                                 } else ch
@@ -2001,7 +2205,7 @@ class PoserViewModel : ViewModel() {
     fun onSkeletonDrag(entityId: String, jointId: JointId, targetWorldPos: Vec3) {
         val cur = _uiState.value
         val ch = cur.characters.firstOrNull { it.id == entityId } ?: return
-        if (ch.locked) return
+        if (ch.locked || jointId in ch.lockedJoints) return
 
         val customAsset = ch.customMeshId?.let { cur.importedMeshes[it] }
         val built = if (customAsset != null) {
