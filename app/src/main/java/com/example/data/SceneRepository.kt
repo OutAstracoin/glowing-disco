@@ -387,7 +387,7 @@ object SceneRepository {
             val origName = entry.optString("fileName").ifBlank { entry.optString("name", "Model") }
             if (id.isBlank() || storedFile.isBlank()) continue
             val file = File(dir, storedFile)
-            if (!file.exists()) continue
+            if (!file.exists() || file.length() > ModelLoader.MAX_IMPORT_BYTES) continue
             runCatching {
                 ModelLoader.parseBytes(
                     bytes = file.readBytes(),

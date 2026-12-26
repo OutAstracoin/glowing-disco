@@ -506,7 +506,7 @@ class PoserGLRenderer(
         if (uShadowsEnabledLoc >= 0) {
             GLES30.glUniform1f(uShadowsEnabledLoc, if (useShadowMap) 1f else 0f)
         }
-        if (uShadowMapLoc >= 0) {
+        if (uShadowMapLoc >= 0 && shadowTex != 0) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, shadowTex)
             GLES30.glUniform1i(uShadowMapLoc, 1)

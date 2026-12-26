@@ -235,7 +235,13 @@ data class StudioStrings(
     val morphUnlocked: String,
     val morphLockSelected: String,
     val resetBodyParts: String,
-    val morphUnavailable: String
+    val morphUnavailable: String,
+    val wasmLoadingWorker: String,
+    val wasmLoadingAssets: String,
+    val wasmInitializingGl: String,
+    val wasmLoadingModel: String,
+    val wasmLoadTimeout: String,
+    val retryMeshView: String
 )
 
 object Localization {
@@ -398,7 +404,7 @@ object Localization {
         importedLibrary = "Imported Models",
         noImportedModels = "Select a binary .glb or .fbx (binary or ASCII) file from your device to place it on the stage.",
         addToStage = "Place",
-        supportedFormatsHint = "Supports glTF 2.0 Binary (.glb) & FBX (.fbx)",
+        supportedFormatsHint = "Supports glTF 2.0 Binary (.glb) & FBX (.fbx) • up to 250 MB",
         verticesShort = "verts",
         trisShort = "tris",
         skeletonDrag = "skeleton",
@@ -468,7 +474,13 @@ object Localization {
         morphUnlocked = "Unlocked",
         morphLockSelected = "Lock target",
         resetBodyParts = "Reset body parts",
-        morphUnavailable = "Body morphs are unavailable in this renderer build."
+        morphUnavailable = "Body morphs are unavailable in this renderer build.",
+        wasmLoadingWorker = "Starting mesh loader worker...",
+        wasmLoadingAssets = "Streaming mesh assets...",
+        wasmInitializingGl = "Initializing WebGL2 renderer...",
+        wasmLoadingModel = "Loading complex model...",
+        wasmLoadTimeout = "Mesh View took too long to respond on this model. Retry or switch to Native 3D.",
+        retryMeshView = "Retry Mesh View"
     )
 
     private val zh = StudioStrings(
@@ -630,7 +642,7 @@ object Localization {
         importedLibrary = "已导入模型",
         noImportedModels = "从设备选择 .glb 或 .fbx (二进制/ASCII) 模型文件即可加载到 3D 舞台。",
         addToStage = "放置",
-        supportedFormatsHint = "支持 glTF 2.0 二进制 (.glb) 与 FBX (.fbx)",
+        supportedFormatsHint = "支持 glTF 2.0 二进制 (.glb) 与 FBX (.fbx) • 最大 250 MB",
         verticesShort = "顶点",
         trisShort = "三角面",
         skeletonDrag = "骨骼拖拽",
@@ -700,7 +712,13 @@ object Localization {
         morphUnlocked = "未锁定",
         morphLockSelected = "锁定目标",
         resetBodyParts = "重置部位尺寸",
-        morphUnavailable = "当前渲染器不支持身体形态调整。"
+        morphUnavailable = "当前渲染器不支持身体形态调整。",
+        wasmLoadingWorker = "正在启动网格加载线程...",
+        wasmLoadingAssets = "正在流式加载网格资源...",
+        wasmInitializingGl = "正在初始化 WebGL2 渲染器...",
+        wasmLoadingModel = "正在加载复杂模型...",
+        wasmLoadTimeout = "网格视图响应超时，请重试或切换回原生 3D 渲染器。",
+        retryMeshView = "重试网格视图"
     )
 
     private val ja = StudioStrings(
@@ -862,7 +880,7 @@ object Localization {
         importedLibrary = "読み込み済みモデル",
         noImportedModels = "端末内の .glb または .fbx ファイルを選択してステージに配置できます。",
         addToStage = "配置",
-        supportedFormatsHint = "glTF 2.0 Binary (.glb) / FBX (.fbx) 対応",
+        supportedFormatsHint = "glTF 2.0 Binary (.glb) / FBX (.fbx) 対応 • 最大 250 MB",
         verticesShort = "頂点",
         trisShort = "面",
         skeletonDrag = "ボーン",
@@ -932,7 +950,13 @@ object Localization {
         morphUnlocked = "未ロック",
         morphLockSelected = "対象をロック",
         resetBodyParts = "部位サイズをリセット",
-        morphUnavailable = "このレンダラーでは体型モーフを利用できません。"
+        morphUnavailable = "このレンダラーでは体型モーフを利用できません。",
+        wasmLoadingWorker = "メッシュ読込ワーカーを起動中...",
+        wasmLoadingAssets = "メッシュアセットを読込中...",
+        wasmInitializingGl = "WebGL2 レンダラーを初期化中...",
+        wasmLoadingModel = "複雑なモデルを読込中...",
+        wasmLoadTimeout = "メッシュビューの応答がタイムアウトしました。再試行またはネイティブ 3D に切り替えてください。",
+        retryMeshView = "メッシュビューを再試行"
     )
 
     fun forLanguage(lang: AppLanguage): StudioStrings = when (lang) {

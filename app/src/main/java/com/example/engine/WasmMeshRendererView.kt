@@ -2,7 +2,7 @@ package com.example.engine
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Color
+import android.os.SystemClock
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -16,27 +16,36 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -45,8 +54,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.delay
 import com.example.i18n.StudioStrings
 import com.example.model.CameraPreset
 import com.example.model.CharacterType
@@ -62,26 +73,41 @@ import com.example.ui.theme.StudioSurfaceElevated
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.util.Locale
+import kotlin.math.abs
 
 private const val RENDERER_ORIGIN_HOST = "appassets.androidplatform.net"
 private const val RENDERER_VIEWER_URL = "https://$RENDERER_ORIGIN_HOST/renderer/viewer.html"
+private const val RENDERER_BG_COLOR = 0xFF141720.toInt()
+private const val MAX_RENDERER_ASSET_BYTES = 250L * 1024L * 1024L
+private const val INIT_STALL_TIMEOUT_MS = 22_000L
+private const val INIT_TOTAL_TIMEOUT_MS = 65_000L
+private const val MODEL_HEARTBEAT_DELAY_MS = 4_000L
+private const val MODEL_HEARTBEAT_TIMEOUT_MS = 12_000L
+
 private val ALLOWED_RENDERER_FILES = setOf(
     "viewer.html",
     "index.js",
     "index.wasm",
     "index.data",
-    "initWasmFunctions.js"
+    "initWasmFunctions.js",
+    "mesh_loader_worker.js"
 )
 
 data class WasmRendererState(
     val ready: Boolean = false,
     val progress: Float = 0.0f,
+    val stage: String = "worker",
+    val loadingDetail: String = "",
+    val isModelLoading: Boolean = false,
+    val loadingModelLabel: String = "",
     val supportsBodyMorphs: Boolean = false,
     val morphStatus: String = "unlocked",
     val lockedModelId: String? = null,
     val selection: Int = 0,
+    val timedOut: Boolean = false,
     val error: String? = null
 )
 
@@ -108,6 +134,10 @@ class WasmRendererController {
         view.post {
             view.evaluateJavascript(script, null)
         }
+    }
+
+    fun ping(seq: Int) {
+        eval("window.MagicPoserBridge && window.MagicPoserBridge.ping($seq);")
     }
 
     private fun jsString(raw: String): String = JSONObject.quote(raw)
@@ -335,14 +365,23 @@ private class WasmAssetWebViewClient(
         }
         val encoding = if (fileName.endsWith(".html") || fileName.endsWith(".js")) "UTF-8" else null
         return try {
-            val stream = context.assets.open("renderer/$fileName")
+            val assetSize = runCatching {
+                context.assets.openFd("renderer/$fileName").use { it.length }
+            }.getOrNull()?.takeIf { it > 0L } ?: when (fileName) {
+                "index.data" -> 49_668_542L
+                "index.wasm" -> 1_019_592L
+                else -> -1L
+            }
+            if (assetSize > MAX_RENDERER_ASSET_BYTES) {
+                onLoadError("Renderer asset exceeds 250 MB limit: $fileName")
+                return emptyResponse(413, "Payload Too Large")
+            }
+            val stream = BufferedInputStream(context.assets.open("renderer/$fileName"), 65536)
             val headers = HashMap<String, String>()
             headers["Cache-Control"] = "no-store"
             headers["X-Content-Type-Options"] = "nosniff"
-            if (fileName == "index.data") {
-                headers["Content-Length"] = "49668542"
-            } else if (fileName == "index.wasm") {
-                headers["Content-Length"] = "1019592"
+            if (assetSize > 0L) {
+                headers["Content-Length"] = assetSize.toString()
             }
             WebResourceResponse(mime, encoding, 200, "OK", headers, stream)
         } catch (ex: Exception) {
@@ -374,144 +413,327 @@ fun WasmMeshRendererView(
 ) {
     var localState by remember { mutableStateOf(WasmRendererState()) }
     var progress by remember { mutableFloatStateOf(0.02f) }
+    var reloadNonce by remember { mutableIntStateOf(0) }
+    var initStartMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    var lastEventMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    var pingSeq by remember { mutableIntStateOf(0) }
+    var lastPongSeq by remember { mutableIntStateOf(0) }
     val currentOnStateChanged by rememberUpdatedState(onStateChanged)
     val currentOnReady by rememberUpdatedState(onReady)
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    DisposableEffect(Unit) {
+    fun updateState(transform: (WasmRendererState) -> WasmRendererState) {
+        val next = transform(localState)
+        localState = next
+        currentOnStateChanged(next)
+    }
+
+    fun triggerRetry() {
+        controller.detach()
+        webViewRef?.apply {
+            stopLoading()
+            onPause()
+            removeJavascriptInterface("AndroidBridge")
+            webChromeClient = null
+            webViewClient = WebViewClient()
+            destroy()
+        }
+        webViewRef = null
+        val now = SystemClock.elapsedRealtime()
+        initStartMs = now
+        lastEventMs = now
+        progress = 0.02f
+        pingSeq = 0
+        lastPongSeq = 0
+        updateState { WasmRendererState() }
+        reloadNonce++
+    }
+
+    fun haltWebView() {
+        webViewRef?.apply {
+            stopLoading()
+            onPause()
+        }
+    }
+
+    // Independent Kotlin-side watchdog timer for frozen JS/WebGL init
+    LaunchedEffect(reloadNonce, localState.ready, localState.error) {
+        if (localState.ready || localState.error != null) return@LaunchedEffect
+        while (!localState.ready && localState.error == null) {
+            delay(1000L)
+            val now = SystemClock.elapsedRealtime()
+            val stalledFor = now - lastEventMs
+            val totalElapsed = now - initStartMs
+            if (stalledFor >= INIT_STALL_TIMEOUT_MS || totalElapsed >= INIT_TOTAL_TIMEOUT_MS) {
+                controller.markReady(false)
+                haltWebView()
+                updateState {
+                    it.copy(
+                        ready = false,
+                        isModelLoading = false,
+                        timedOut = true,
+                        error = strings.wasmLoadTimeout
+                    )
+                }
+                break
+            }
+        }
+    }
+
+    // Heartbeat watchdog for complex model operations after ready
+    LaunchedEffect(localState.ready, localState.isModelLoading, localState.error) {
+        if (!localState.ready || !localState.isModelLoading || localState.error != null) return@LaunchedEffect
+        val expectedSeq = pingSeq + 1
+        pingSeq = expectedSeq
+        delay(MODEL_HEARTBEAT_DELAY_MS)
+        if (!localState.isModelLoading || localState.error != null) return@LaunchedEffect
+        controller.ping(expectedSeq)
+        delay(MODEL_HEARTBEAT_TIMEOUT_MS)
+        if (localState.isModelLoading && lastPongSeq < expectedSeq && localState.error == null) {
+            controller.markReady(false)
+            haltWebView()
+            updateState {
+                it.copy(
+                    ready = false,
+                    isModelLoading = false,
+                    timedOut = true,
+                    error = strings.wasmLoadTimeout
+                )
+            }
+        }
+    }
+
+    DisposableEffect(reloadNonce) {
         onDispose {
             controller.detach()
             webViewRef?.apply {
                 stopLoading()
+                onPause()
                 removeJavascriptInterface("AndroidBridge")
+                webChromeClient = null
+                webViewClient = WebViewClient()
                 destroy()
             }
             webViewRef = null
         }
     }
 
+    val stageMessage = when (localState.stage) {
+        "worker" -> strings.wasmLoadingWorker
+        "streaming" -> strings.wasmLoadingAssets
+        "mounting", "initializing" -> strings.wasmInitializingGl
+        else -> strings.preparingStudio
+    }
+    val isIndeterminateStage = localState.stage == "mounting" || localState.stage == "initializing"
+
     Box(modifier = modifier.fillMaxSize()) {
-        AndroidView(
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag("wasm_mesh_renderer_view"),
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    webViewRef = this
-                    controller.attach(this)
-                    setBackgroundColor(Color.parseColor("#141720"))
-                    settings.apply {
-                        javaScriptEnabled = true
-                        domStorageEnabled = false
-                        allowFileAccess = false
-                        allowContentAccess = false
-                        cacheMode = WebSettings.LOAD_NO_CACHE
-                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                        mediaPlaybackRequiresUserGesture = true
-                        setSupportMultipleWindows(false)
-                        loadWithOverviewMode = true
-                        useWideViewPort = true
-                    }
-                    webChromeClient = object : WebChromeClient() {
-                        override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
-                            return true
+        key(reloadNonce) {
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("wasm_mesh_renderer_view"),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        webViewRef = this
+                        controller.attach(this)
+                        setBackgroundColor(RENDERER_BG_COLOR)
+                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = false
+                            allowFileAccess = false
+                            allowContentAccess = false
+                            cacheMode = WebSettings.LOAD_NO_CACHE
+                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            mediaPlaybackRequiresUserGesture = true
+                            setSupportMultipleWindows(false)
+                            loadWithOverviewMode = true
+                            useWideViewPort = true
                         }
-                    }
-                    webViewClient = WasmAssetWebViewClient(
-                        context = ctx,
-                        onLoadError = { message ->
-                            post {
-                                val next = localState.copy(ready = false, error = message)
-                                localState = next
-                                currentOnStateChanged(next)
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean = true
+                        }
+                        webViewClient = WasmAssetWebViewClient(
+                            context = ctx,
+                            onLoadError = { message ->
+                                post {
+                                    controller.markReady(false)
+                                    updateState {
+                                        it.copy(ready = false, isModelLoading = false, error = message)
+                                    }
+                                }
                             }
-                        }
-                    )
-                    addJavascriptInterface(object {
-                        @JavascriptInterface
-                        fun onEvent(rawJson: String) {
-                            post {
-                                runCatching {
-                                    val obj = JSONObject(rawJson)
-                                    when (obj.optString("type")) {
-                                        "progress" -> {
-                                            val value = obj.optDouble("value", 0.0).toFloat().coerceIn(0f, 1f)
-                                            progress = value
-                                            val next = localState.copy(progress = value)
-                                            localState = next
-                                            currentOnStateChanged(next)
-                                        }
-                                        "ready" -> {
-                                            controller.markReady(true)
-                                            progress = 1f
-                                            val next = localState.copy(
-                                                ready = true,
-                                                progress = 1f,
-                                                supportsBodyMorphs = obj.optBoolean("supportsBodyMorphs", true),
-                                                morphStatus = obj.optString("morphStatus", "unlocked"),
-                                                lockedModelId = obj.optString("targetModelId").takeIf { it.isNotBlank() },
-                                                selection = obj.optInt("selection", 0),
-                                                error = null
-                                            )
-                                            localState = next
-                                            currentOnStateChanged(next)
-                                            currentOnReady()
-                                        }
-                                        "selection" -> {
-                                            val next = localState.copy(
-                                                selection = obj.optInt("selection", 0),
-                                                morphStatus = obj.optString("morphStatus", localState.morphStatus),
-                                                lockedModelId = obj.optString("targetModelId").takeIf { it.isNotBlank() }
-                                                    ?: localState.lockedModelId,
-                                                supportsBodyMorphs = obj.optBoolean("supportsBodyMorphs", localState.supportsBodyMorphs)
-                                            )
-                                            localState = next
-                                            currentOnStateChanged(next)
-                                        }
-                                        "morphLocked" -> {
-                                            val next = localState.copy(
-                                                morphStatus = "locked",
-                                                lockedModelId = obj.optString("modelId").takeIf { it.isNotBlank() }
-                                            )
-                                            localState = next
-                                            currentOnStateChanged(next)
-                                        }
-                                        "morphStatus" -> {
-                                            val next = localState.copy(
-                                                morphStatus = obj.optString("morphStatus", "waiting"),
-                                                lockedModelId = obj.optString("modelId").takeIf { it.isNotBlank() }
-                                                    ?: localState.lockedModelId
-                                            )
-                                            localState = next
-                                            currentOnStateChanged(next)
-                                        }
-                                        "unsupported", "error" -> {
-                                            controller.markReady(false)
-                                            val next = localState.copy(
-                                                ready = false,
-                                                error = obj.optString("reason", strings.wasmRendererUnsupported)
-                                            )
-                                            localState = next
-                                            currentOnStateChanged(next)
+                        )
+                        addJavascriptInterface(object {
+                            @JavascriptInterface
+                            fun onEvent(rawJson: String) {
+                                post {
+                                    runCatching {
+                                        val obj = JSONObject(rawJson)
+                                        lastEventMs = SystemClock.elapsedRealtime()
+                                        when (obj.optString("type")) {
+                                            "progress" -> {
+                                                val value = obj.optDouble("value", 0.0).toFloat().coerceIn(0f, 1f)
+                                                val stage = obj.optString("stage").ifBlank { localState.stage }
+                                                val detail = obj.optString("message")
+                                                val stageChanged = stage != localState.stage
+                                                if (!stageChanged && value < 0.90f && abs(value - progress) < 0.015f) {
+                                                    return@post
+                                                }
+                                                progress = maxOf(progress, value)
+                                                updateState {
+                                                    it.copy(
+                                                        progress = progress,
+                                                        stage = stage,
+                                                        loadingDetail = detail
+                                                    )
+                                                }
+                                            }
+                                            "ready" -> {
+                                                controller.markReady(true)
+                                                progress = 1f
+                                                updateState {
+                                                    it.copy(
+                                                        ready = true,
+                                                        progress = 1f,
+                                                        stage = "ready",
+                                                        loadingDetail = "",
+                                                        isModelLoading = false,
+                                                        supportsBodyMorphs = obj.optBoolean("supportsBodyMorphs", true),
+                                                        morphStatus = obj.optString("morphStatus", "unlocked"),
+                                                        lockedModelId = obj.optString("targetModelId").takeIf { id -> id.isNotBlank() },
+                                                        selection = obj.optInt("selection", 0),
+                                                        timedOut = false,
+                                                        error = null
+                                                    )
+                                                }
+                                                currentOnReady()
+                                            }
+                                            "modelLoading" -> {
+                                                val busy = obj.optBoolean("busy", false)
+                                                val label = obj.optString("label")
+                                                updateState {
+                                                    it.copy(
+                                                        isModelLoading = busy,
+                                                        loadingModelLabel = if (busy) label else ""
+                                                    )
+                                                }
+                                            }
+                                            "pong" -> {
+                                                lastPongSeq = maxOf(lastPongSeq, obj.optInt("seq", 0))
+                                            }
+                                            "selection" -> {
+                                                updateState {
+                                                    it.copy(
+                                                        selection = obj.optInt("selection", 0),
+                                                        morphStatus = obj.optString("morphStatus", it.morphStatus),
+                                                        lockedModelId = obj.optString("targetModelId").takeIf { id -> id.isNotBlank() }
+                                                            ?: it.lockedModelId,
+                                                        supportsBodyMorphs = obj.optBoolean("supportsBodyMorphs", it.supportsBodyMorphs)
+                                                    )
+                                                }
+                                            }
+                                            "morphLocked" -> {
+                                                updateState {
+                                                    it.copy(
+                                                        morphStatus = "locked",
+                                                        lockedModelId = obj.optString("modelId").takeIf { id -> id.isNotBlank() }
+                                                    )
+                                                }
+                                            }
+                                            "morphStatus" -> {
+                                                updateState {
+                                                    it.copy(
+                                                        morphStatus = obj.optString("morphStatus", "waiting"),
+                                                        lockedModelId = obj.optString("modelId").takeIf { id -> id.isNotBlank() }
+                                                            ?: it.lockedModelId
+                                                    )
+                                                }
+                                            }
+                                            "timeout" -> {
+                                                controller.markReady(false)
+                                                haltWebView()
+                                                updateState {
+                                                    it.copy(
+                                                        ready = false,
+                                                        isModelLoading = false,
+                                                        timedOut = true,
+                                                        error = obj.optString("reason", strings.wasmLoadTimeout)
+                                                    )
+                                                }
+                                            }
+                                            "unsupported", "error" -> {
+                                                controller.markReady(false)
+                                                updateState {
+                                                    it.copy(
+                                                        ready = false,
+                                                        isModelLoading = false,
+                                                        timedOut = false,
+                                                        error = obj.optString("reason", strings.wasmRendererUnsupported)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                    }, "AndroidBridge")
-                    loadUrl(RENDERER_VIEWER_URL)
+                        }, "AndroidBridge")
+                        loadUrl(RENDERER_VIEWER_URL)
+                    }
                 }
-            }
-        )
+            )
+        }
 
         if (!localState.ready && localState.error == null) {
             EngineLoadingOverlay(
                 visible = true,
                 progress = progress,
                 strings = strings,
+                statusMessage = stageMessage,
+                detailText = localState.loadingDetail.ifBlank { null },
+                isIndeterminate = isIndeterminateStage,
+                onCancel = onFallbackToNative,
+                cancelLabel = strings.switchToNativeRenderer,
                 modifier = Modifier.fillMaxSize()
             )
+        }
+
+        // Non-blocking overlay pill while switching/adding complex models after ready
+        if (localState.ready && localState.isModelLoading && localState.error == null) {
+            Surface(
+                color = StudioSurfaceElevated,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.7f)),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 64.dp, start = 16.dp, end = 16.dp)
+                    .testTag("wasm_model_loading_pill")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = StudioCyan,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = if (localState.loadingModelLabel.isNotBlank()) {
+                            "${strings.wasmLoadingModel} (${localState.loadingModelLabel})"
+                        } else {
+                            strings.wasmLoadingModel
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
 
         val err = localState.error
@@ -544,18 +766,39 @@ fun WasmMeshRendererView(
                             modifier = Modifier.size(34.dp)
                         )
                         Text(
-                            text = strings.wasmRendererUnsupported,
+                            text = if (localState.timedOut) strings.wasmLoadTimeout else strings.wasmRendererUnsupported,
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
                             textAlign = TextAlign.Center
                         )
-                        Text(
-                            text = err,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
-                            textAlign = TextAlign.Center
-                        )
+                        if (!localState.timedOut || err != strings.wasmLoadTimeout) {
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                         Spacer(modifier = Modifier.height(4.dp))
+                        OutlinedButton(
+                            onClick = ::triggerRetry,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, StudioCyan),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioCyan),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("wasm_retry_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = null,
+                                tint = StudioCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(text = strings.retryMeshView)
+                        }
                         Button(
                             onClick = onFallbackToNative,
                             colors = ButtonDefaults.buttonColors(
