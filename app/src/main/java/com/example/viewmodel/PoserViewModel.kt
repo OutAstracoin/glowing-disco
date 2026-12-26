@@ -20,6 +20,7 @@ import com.example.engine.StudioRenderSnapshot
 import com.example.i18n.AppLanguage
 import com.example.model.BodyMeshStyle
 import com.example.model.BodyMorphs
+import com.example.model.BodyPartMorphs
 import com.example.model.BodyProportions
 import com.example.model.CameraPreset
 import com.example.model.CameraProjection
@@ -37,6 +38,7 @@ import com.example.model.PbrMaterial
 import com.example.model.PosePresets
 import com.example.model.PropEntity
 import com.example.model.PropType
+import com.example.model.RendererMode
 import com.example.model.RgbColor
 import com.example.model.SavedCameraView
 import com.example.model.SavedStance
@@ -106,7 +108,8 @@ data class PoserUiState(
     val activeSkeletonJoint: JointId? = null,
     val enforceJointConstraints: Boolean = true,
     val sceneSlots: List<SceneSlotMeta> = emptyList(),
-    val activeSceneSlotId: String? = null
+    val activeSceneSlotId: String? = null,
+    val rendererMode: RendererMode = RendererMode.NATIVE_GLES
 ) {
     val selectedCharacter: CharacterEntity?
         get() = characters.firstOrNull { it.id == selectedEntityId }
@@ -1053,6 +1056,21 @@ class PoserViewModel : ViewModel() {
         }
     }
 
+    fun setRendererMode(mode: RendererMode) {
+        _uiState.update { it.copy(rendererMode = mode) }
+    }
+
+    fun toggleRendererMode() {
+        _uiState.update { cur ->
+            val next = if (cur.rendererMode == RendererMode.NATIVE_GLES) {
+                RendererMode.WASM_MESH
+            } else {
+                RendererMode.NATIVE_GLES
+            }
+            cur.copy(rendererMode = next)
+        }
+    }
+
     fun setBodyMorphs(morphs: BodyMorphs) {
         _uiState.update { cur ->
             val ch = cur.selectedCharacter ?: cur.characters.firstOrNull() ?: return@update cur
@@ -1071,6 +1089,35 @@ class PoserViewModel : ViewModel() {
         }
     }
 
+    fun setBodyPartMorphs(partMorphs: BodyPartMorphs) {
+        _uiState.update { cur ->
+            val ch = cur.selectedCharacter ?: cur.characters.firstOrNull() ?: return@update cur
+            if (ch.locked) return@update cur
+            val clamped = partMorphs.clamped()
+            cur.copy(
+                selectedEntityId = ch.id,
+                characters = cur.characters.map {
+                    if (it.id == ch.id) it.copy(bodyPartMorphs = clamped) else it
+                }
+            )
+        }
+    }
+
+    fun resetBodyPartMorphs() {
+        endHistoryBatch()
+        _uiState.update { cur ->
+            val ch = cur.selectedCharacter ?: cur.characters.firstOrNull() ?: return@update cur
+            if (ch.locked || ch.bodyPartMorphs.isNeutral()) return@update cur
+            pushHistory(cur, "Reset Body Parts")
+            cur.copy(
+                selectedEntityId = ch.id,
+                characters = cur.characters.map {
+                    if (it.id == ch.id) it.copy(bodyPartMorphs = BodyPartMorphs()) else it
+                }
+            ).withHistoryMeta()
+        }
+    }
+
     fun resetBodyShape() {
         endHistoryBatch()
         _uiState.update { cur ->
@@ -1079,7 +1126,8 @@ class PoserViewModel : ViewModel() {
             if (ch.bodyShapePresetId == null &&
                 ch.bodyMeshStyleOverride == null &&
                 ch.bodyProportionsOverride == null &&
-                ch.bodyMorphs == BodyMorphs()
+                ch.bodyMorphs == BodyMorphs() &&
+                ch.bodyPartMorphs.isNeutral()
             ) {
                 return@update cur
             }
@@ -1092,7 +1140,8 @@ class PoserViewModel : ViewModel() {
                             bodyShapePresetId = null,
                             bodyMeshStyleOverride = null,
                             bodyProportionsOverride = null,
-                            bodyMorphs = BodyMorphs()
+                            bodyMorphs = BodyMorphs(),
+                            bodyPartMorphs = BodyPartMorphs()
                         )
                     } else it
                 }

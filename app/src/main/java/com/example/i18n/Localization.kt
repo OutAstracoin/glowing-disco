@@ -214,7 +214,28 @@ data class StudioStrings(
     val groupPose: String,
     val groupStage: String,
     val groupTools: String,
-    val groupSelected: String
+    val groupSelected: String,
+    val cancel: String,
+    val wasmMeshView: String,
+    val nativeRenderer: String,
+    val switchToNativeRenderer: String,
+    val wasmRendererUnsupported: String,
+    val bodyPartMorphsTitle: String,
+    val morphChest: String,
+    val morphBreasts: String,
+    val morphShoulders: String,
+    val morphWaist: String,
+    val morphHips: String,
+    val morphButtocks: String,
+    val morphThighs: String,
+    val morphUpperArms: String,
+    val morphCalves: String,
+    val morphLockedTo: String,
+    val morphWaitingLock: String,
+    val morphUnlocked: String,
+    val morphLockSelected: String,
+    val resetBodyParts: String,
+    val morphUnavailable: String
 )
 
 object Localization {
@@ -426,7 +447,28 @@ object Localization {
         groupPose = "Pose",
         groupStage = "Stage",
         groupTools = "Tools",
-        groupSelected = "Selection"
+        groupSelected = "Selection",
+        cancel = "Cancel",
+        wasmMeshView = "Mesh View",
+        nativeRenderer = "Native 3D",
+        switchToNativeRenderer = "Switch to Native 3D",
+        wasmRendererUnsupported = "WebGL 2 / WebAssembly renderer unavailable",
+        bodyPartMorphsTitle = "Body Part Morphs",
+        morphChest = "Chest",
+        morphBreasts = "Breasts",
+        morphShoulders = "Shoulders",
+        morphWaist = "Waist",
+        morphHips = "Hips",
+        morphButtocks = "Buttocks",
+        morphThighs = "Thighs",
+        morphUpperArms = "Upper Arms",
+        morphCalves = "Calves",
+        morphLockedTo = "Locked to",
+        morphWaitingLock = "Tap model to lock morph target",
+        morphUnlocked = "Unlocked",
+        morphLockSelected = "Lock target",
+        resetBodyParts = "Reset body parts",
+        morphUnavailable = "Body morphs are unavailable in this renderer build."
     )
 
     private val zh = StudioStrings(
@@ -637,7 +679,28 @@ object Localization {
         groupPose = "姿势",
         groupStage = "舞台",
         groupTools = "工具",
-        groupSelected = "当前选中"
+        groupSelected = "当前选中",
+        cancel = "取消",
+        wasmMeshView = "网格视图",
+        nativeRenderer = "原生 3D",
+        switchToNativeRenderer = "切换回原生 3D",
+        wasmRendererUnsupported = "当前设备不支持 WebGL 2 / WebAssembly 渲染器",
+        bodyPartMorphsTitle = "部位形态",
+        morphChest = "胸部",
+        morphBreasts = "乳房",
+        morphShoulders = "肩部",
+        morphWaist = "腰部",
+        morphHips = "髋部",
+        morphButtocks = "臀部",
+        morphThighs = "大腿",
+        morphUpperArms = "上臂",
+        morphCalves = "小腿",
+        morphLockedTo = "已锁定",
+        morphWaitingLock = "点击角色以锁定形态目标",
+        morphUnlocked = "未锁定",
+        morphLockSelected = "锁定目标",
+        resetBodyParts = "重置部位尺寸",
+        morphUnavailable = "当前渲染器不支持身体形态调整。"
     )
 
     private val ja = StudioStrings(
@@ -848,7 +911,28 @@ object Localization {
         groupPose = "ポーズ",
         groupStage = "舞台",
         groupTools = "ツール",
-        groupSelected = "選択中"
+        groupSelected = "選択中",
+        cancel = "キャンセル",
+        wasmMeshView = "メッシュ",
+        nativeRenderer = "ネイティブ3D",
+        switchToNativeRenderer = "ネイティブ 3D に切替",
+        wasmRendererUnsupported = "WebGL 2 / WebAssembly レンダラーは利用できません",
+        bodyPartMorphsTitle = "部位モーフ",
+        morphChest = "胸",
+        morphBreasts = "バスト",
+        morphShoulders = "肩",
+        morphWaist = "ウエスト",
+        morphHips = "腰",
+        morphButtocks = "お尻",
+        morphThighs = "太もも",
+        morphUpperArms = "上腕",
+        morphCalves = "ふくらはぎ",
+        morphLockedTo = "ロック対象",
+        morphWaitingLock = "モデルをタップしてモーフをロック",
+        morphUnlocked = "未ロック",
+        morphLockSelected = "対象をロック",
+        resetBodyParts = "部位サイズをリセット",
+        morphUnavailable = "このレンダラーでは体型モーフを利用できません。"
     )
 
     fun forLanguage(lang: AppLanguage): StudioStrings = when (lang) {
