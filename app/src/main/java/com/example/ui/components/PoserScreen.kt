@@ -57,8 +57,12 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.engine.PoserGLView
 import com.example.engine.ViewportProjector
+import com.example.engine.WasmMeshRendererView
+import com.example.engine.WasmRendererController
+import com.example.engine.WasmRendererState
 import com.example.i18n.Localization
 import com.example.model.ManipulatorMode
+import com.example.model.RendererMode
 import com.example.model.SelectedPart
 import com.example.model.SideMenu
 import com.example.model.Vec3
@@ -81,17 +85,38 @@ fun PoserScreen(
     val strings = Localization.forLanguage(uiState.language)
     val context = LocalContext.current
     val viewportProjector = remember { ViewportProjector() }
+    val wasmController = remember { WasmRendererController() }
+    var wasmState by remember { mutableStateOf(WasmRendererState()) }
     var activePropDrag by remember { mutableStateOf<PropDragSession?>(null) }
     var propsDrawerTopY by remember { mutableFloatStateOf(Float.MAX_VALUE) }
+    val isWasmMode = uiState.rendererMode == RendererMode.WASM_MESH
+    val activeMorphChar = uiState.selectedCharacter ?: uiState.characters.firstOrNull()
 
     LaunchedEffect(Unit) {
         viewModel.loadPreparedModels(context)
+    }
+
+    LaunchedEffect(
+        isWasmMode,
+        wasmState.ready,
+        activeMorphChar?.id,
+        activeMorphChar?.type,
+        activeMorphChar?.bodyMorphs,
+        activeMorphChar?.bodyPartMorphs
+    ) {
+        if (isWasmMode && wasmState.ready && activeMorphChar != null) {
+            wasmController.setBodyPartMorphValues(
+                values = activeMorphChar.effectiveWasmBodyPartMorphs(),
+                modelId = activeMorphChar.type.wasmModelId
+            )
+        }
     }
 
     BackHandler(enabled = uiState.showComposePlaceholderViewer || uiState.previewMode || uiState.sideMenu != SideMenu.NONE || uiState.skeletonDragMode) {
         if (uiState.showComposePlaceholderViewer) {
             viewModel.closeComposePlaceholderViewer()
         } else if (uiState.previewMode) {
+            if (isWasmMode) wasmController.setPreview(false)
             viewModel.disablePreviewMode()
         } else if (uiState.sideMenu != SideMenu.NONE) {
             viewModel.closeSideMenu()
@@ -101,23 +126,52 @@ fun PoserScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Full-bleed OpenGL ES 3.0 3D Posing Viewport
-        PoserGLView(
-            renderSnapshot = uiState.toRenderSnapshot(),
-            modifier = Modifier.fillMaxSize(),
-            projector = viewportProjector,
-            onInitProgress = viewModel::onEngineInitProgress,
-            onTapHit = viewModel::onTapHit,
-            onOrbitCamera = viewModel::orbitCamera,
-            onZoomCamera = viewModel::zoomCamera,
-            onPanCamera = viewModel::panCamera,
-            onGizmoDragStart = viewModel::onGizmoDragStart,
-            onGizmoDrag = viewModel::onGizmoDrag,
-            onGizmoDragEnd = viewModel::onGizmoDragEnd,
-            onSkeletonDragStart = viewModel::onSkeletonDragStart,
-            onSkeletonDrag = viewModel::onSkeletonDrag,
-            onSkeletonDragEnd = viewModel::onSkeletonDragEnd
-        )
+        if (isWasmMode) {
+            // Full-bleed WebGL2 + WebAssembly Mesh Visual Renderer (magicpose-rebuild)
+            WasmMeshRendererView(
+                controller = wasmController,
+                strings = strings,
+                onStateChanged = { wasmState = it },
+                onReady = {
+                    val ch = uiState.selectedCharacter ?: uiState.characters.firstOrNull()
+                    if (ch != null) {
+                        wasmController.syncInitialCharacter(
+                            modelId = ch.type.wasmModelId,
+                            hairId = ch.hairStyle.key,
+                            bodyColor = ch.bodyColor,
+                            hairColor = ch.hairColor,
+                            morphValues = ch.effectiveWasmBodyPartMorphs(),
+                            grid = uiState.showGrid,
+                            sky = uiState.showSky,
+                            sportswear = uiState.showSportswear,
+                            brightness = uiState.light.brightness,
+                            giStrength = uiState.light.giStrength,
+                            fov = uiState.camera.fovDeg
+                        )
+                    }
+                },
+                onFallbackToNative = { viewModel.setRendererMode(RendererMode.NATIVE_GLES) },
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            // Full-bleed OpenGL ES 3.0 3D Posing Viewport
+            PoserGLView(
+                renderSnapshot = uiState.toRenderSnapshot(),
+                modifier = Modifier.fillMaxSize(),
+                projector = viewportProjector,
+                onInitProgress = viewModel::onEngineInitProgress,
+                onTapHit = viewModel::onTapHit,
+                onOrbitCamera = viewModel::orbitCamera,
+                onZoomCamera = viewModel::zoomCamera,
+                onPanCamera = viewModel::panCamera,
+                onGizmoDragStart = viewModel::onGizmoDragStart,
+                onGizmoDrag = viewModel::onGizmoDrag,
+                onGizmoDragEnd = viewModel::onGizmoDragEnd,
+                onSkeletonDragStart = viewModel::onSkeletonDragStart,
+                onSkeletonDrag = viewModel::onSkeletonDrag,
+                onSkeletonDragEnd = viewModel::onSkeletonDragEnd
+            )
+        }
 
         // Top Floating Studio Toolbar (hidden in Preview Mode)
         AnimatedVisibility(
@@ -133,21 +187,72 @@ fun PoserScreen(
                 TopToolbar(
                     uiState = uiState,
                     strings = strings,
-                    onToggleMenu = viewModel::toggleMenu,
-                    onToggleHandMode = viewModel::toggleHandMode,
-                    onEnablePreview = viewModel::enablePreviewMode,
-                    onUndo = viewModel::undo,
-                    onRedo = viewModel::redo,
-                    onToggleGrid = viewModel::toggleGrid,
-                    onToggleSky = viewModel::toggleSky,
-                    onToggleSportswear = viewModel::toggleSportswear,
+                    onToggleMenu = { menu ->
+                        if (isWasmMode && menu == SideMenu.HAND_MENU) {
+                            wasmController.setHandMode(uiState.sideMenu != SideMenu.HAND_MENU)
+                        }
+                        viewModel.toggleMenu(menu)
+                    },
+                    onToggleHandMode = {
+                        if (isWasmMode) {
+                            wasmController.setHandMode(uiState.sideMenu != SideMenu.HAND_MENU)
+                        }
+                        viewModel.toggleHandMode()
+                    },
+                    onEnablePreview = {
+                        if (isWasmMode) wasmController.setPreview(true)
+                        viewModel.enablePreviewMode()
+                    },
+                    onUndo = {
+                        if (isWasmMode) wasmController.undo()
+                        viewModel.undo()
+                    },
+                    onRedo = {
+                        if (isWasmMode) wasmController.redo()
+                        viewModel.redo()
+                    },
+                    onToggleGrid = {
+                        if (isWasmMode) wasmController.setGrid(!uiState.showGrid)
+                        viewModel.toggleGrid()
+                    },
+                    onToggleSky = {
+                        if (isWasmMode) wasmController.setSky(!uiState.showSky)
+                        viewModel.toggleSky()
+                    },
+                    onToggleSportswear = {
+                        if (isWasmMode) wasmController.setUnderwear(!uiState.showSportswear)
+                        viewModel.toggleSportswear()
+                    },
                     onChangeLanguage = viewModel::setLanguage,
-                    onFrameSelected = viewModel::frameSelected,
-                    onSelectCameraPreset = { preset -> viewModel.setCameraPreset(preset) },
-                    onToggleLock = viewModel::toggleLockSelected,
-                    onToggleManipulator = viewModel::toggleManipulatorMode,
-                    onDuplicate = viewModel::duplicateSelected,
-                    onRemove = viewModel::removeSelected,
+                    onFrameSelected = {
+                        if (isWasmMode) wasmController.frameSelected()
+                        viewModel.frameSelected()
+                    },
+                    onSelectCameraPreset = { preset ->
+                        if (isWasmMode) wasmController.setCameraPreset(preset)
+                        viewModel.setCameraPreset(preset)
+                    },
+                    onToggleLock = {
+                        if (isWasmMode) {
+                            val currentlyLocked = uiState.selectedCharacter?.locked == true || uiState.selectedProp?.locked == true
+                            wasmController.setLock(!currentlyLocked)
+                        }
+                        viewModel.toggleLockSelected()
+                    },
+                    onToggleManipulator = {
+                        if (isWasmMode) {
+                            wasmController.setManipulatorMode(uiState.manipulatorMode != ManipulatorMode.ROTATE)
+                        }
+                        viewModel.toggleManipulatorMode()
+                    },
+                    onDuplicate = {
+                        if (isWasmMode) wasmController.duplicate()
+                        viewModel.duplicateSelected()
+                    },
+                    onRemove = {
+                        if (isWasmMode) wasmController.remove()
+                        viewModel.removeSelected()
+                    },
                     onTogglePlaceholder3D = viewModel::toggleComposePlaceholderViewer,
                     onToggleSkeletonDrag = viewModel::toggleSkeletonDragMode,
                     onConvertPropToMain = viewModel::convertPropToRiggedMain,
@@ -158,7 +263,11 @@ fun PoserScreen(
                             viewModel.handleCapturedPng(context, bitmap)
                         }
                     },
-                    onToggleShadows = viewModel::toggleShadows
+                    onToggleShadows = viewModel::toggleShadows,
+                    onToggleRendererMode = {
+                        if (isWasmMode) wasmState = WasmRendererState()
+                        viewModel.toggleRendererMode()
+                    }
                 )
 
                 // Skeleton Drag Mode floating HUD strip
@@ -331,8 +440,14 @@ fun PoserScreen(
                             when (uiState.sideMenu) {
                                 SideMenu.ADD_MENU -> AddObjectMenuContent(
                                     strings = strings,
-                                    onAddCharacter = viewModel::addModel,
-                                    onAddProp = viewModel::addProp,
+                                    onAddCharacter = { type ->
+                                        if (isWasmMode) wasmController.addModel(type, resetMorphs = true)
+                                        viewModel.addModel(type)
+                                    },
+                                    onAddProp = { propType ->
+                                        if (isWasmMode) wasmController.addProp(propType)
+                                        viewModel.addProp(propType)
+                                    },
                                     importedAssets = orderedAssets,
                                     onAddImportedCharacter = viewModel::addCharacterFromAsset,
                                     onOpenImporter = { viewModel.toggleMenu(SideMenu.IMPORT_MODEL_MENU) }
@@ -341,7 +456,10 @@ fun PoserScreen(
                                     strings = strings,
                                     savedStances = uiState.savedStances,
                                     activePoseId = uiState.activePoseId,
-                                    onApplyPose = viewModel::applyBodyPose,
+                                    onApplyPose = { idx ->
+                                        if (isWasmMode) wasmController.applyBodyPose(idx)
+                                        viewModel.applyBodyPose(idx)
+                                    },
                                     onSaveCurrentStance = viewModel::saveCurrentStance,
                                     onApplySavedStance = viewModel::applySavedStance,
                                     onDeleteSavedStance = viewModel::deleteSavedStance,
@@ -354,17 +472,65 @@ fun PoserScreen(
                                     onApplyPreset = viewModel::applyBodyShapePreset,
                                     onSelectMeshStyle = viewModel::setBodyMeshStyle,
                                     onProportionsChange = viewModel::setBodyProportions,
-                                    onBodyMorphsChange = viewModel::setBodyMorphs,
                                     onEditBodyPart = viewModel::editBodyPart,
-                                    onResetBodyShape = viewModel::resetBodyShape,
+                                    onBodyMorphsChange = { morphs ->
+                                        viewModel.setBodyMorphs(morphs)
+                                        if (isWasmMode && activeMorphChar != null) {
+                                            val updated = com.example.model.BodyPartMorphs.fromEffective(
+                                                morphs,
+                                                activeMorphChar.bodyPartMorphs
+                                            )
+                                            wasmController.setBodyPartMorphValues(updated, activeMorphChar.type.wasmModelId)
+                                        }
+                                    },
+                                    onBodyPartMorphsChange = { partMorphs ->
+                                        viewModel.setBodyPartMorphs(partMorphs)
+                                        if (isWasmMode && activeMorphChar != null) {
+                                            val updated = com.example.model.BodyPartMorphs.fromEffective(
+                                                activeMorphChar.bodyMorphs,
+                                                partMorphs
+                                            )
+                                            wasmController.setBodyPartMorphValues(updated, activeMorphChar.type.wasmModelId)
+                                        }
+                                    },
+                                    onResetBodyPartMorphs = {
+                                        viewModel.resetBodyPartMorphs()
+                                        if (isWasmMode && activeMorphChar != null) {
+                                            val updated = com.example.model.BodyPartMorphs.fromEffective(
+                                                activeMorphChar.bodyMorphs,
+                                                com.example.model.BodyPartMorphs()
+                                            )
+                                            wasmController.setBodyPartMorphValues(updated, activeMorphChar.type.wasmModelId)
+                                        }
+                                    },
+                                    onResetBodyShape = {
+                                        viewModel.resetBodyShape()
+                                        if (isWasmMode && activeMorphChar != null) {
+                                            wasmController.setBodyPartMorphValues(
+                                                FloatArray(9) { 0f },
+                                                activeMorphChar.type.wasmModelId
+                                            )
+                                        }
+                                    },
                                     onBeginHistory = viewModel::beginHistoryBatch,
-                                    onEndHistory = viewModel::endHistoryBatch
+                                    onEndHistory = viewModel::endHistoryBatch,
+                                    isWasmRenderer = isWasmMode,
+                                    wasmMorphStatus = wasmState.morphStatus,
+                                    wasmLockedModelId = wasmState.lockedModelId,
+                                    wasmSupportsBodyMorphs = wasmState.supportsBodyMorphs,
+                                    onLockWasmMorphTarget = {
+                                        val modelId = activeMorphChar?.type?.wasmModelId ?: "female_new"
+                                        wasmController.lockBodyMorphToSelected(modelId)
+                                    }
                                 )
                                 SideMenu.HAND_MENU -> HandControlsPanel(
                                     uiState = uiState,
                                     strings = strings,
                                     onSelectSide = viewModel::setHandSide,
-                                    onApplyHandPose = viewModel::applyHandPose,
+                                    onApplyHandPose = { idx, isLeft ->
+                                        if (isWasmMode) wasmController.applyHandPose(idx, isLeft)
+                                        viewModel.applyHandPose(idx, isLeft)
+                                    },
                                     onFingerStateChange = viewModel::setHandFingerState,
                                     onWristRotationChange = viewModel::setJointRotation,
                                     onMirrorHand = viewModel::mirrorHand,
@@ -375,7 +541,10 @@ fun PoserScreen(
                                 SideMenu.SWAP_MODEL_MENU -> if (uiState.selectedPart == SelectedPart.SKEL_MODEL) {
                                     ReplaceModelMenuContent(
                                         strings = strings,
-                                        onReplaceModel = viewModel::changeModel,
+                                        onReplaceModel = { type ->
+                                            if (isWasmMode) wasmController.changeModel(type)
+                                            viewModel.changeModel(type)
+                                        },
                                         importedAssets = orderedAssets,
                                         activeCustomMeshId = uiState.selectedCharacter?.customMeshId,
                                         onReplaceWithImported = viewModel::setAsMainModel
@@ -385,9 +554,18 @@ fun PoserScreen(
                                     TransformMenuContent(
                                         uiState = uiState,
                                         strings = strings,
-                                        onPositionChange = viewModel::setObjectPosition,
-                                        onCharScaleChange = viewModel::setCharacterScale,
-                                        onPropScaleChange = viewModel::setPropScale,
+                                        onPositionChange = { pos ->
+                                            if (isWasmMode) wasmController.setObjectPos(pos)
+                                            viewModel.setObjectPosition(pos)
+                                        },
+                                        onCharScaleChange = { s ->
+                                            if (isWasmMode) wasmController.setScale(s)
+                                            viewModel.setCharacterScale(s)
+                                        },
+                                        onPropScaleChange = { s ->
+                                            if (isWasmMode) wasmController.setPropScale(s)
+                                            viewModel.setPropScale(s)
+                                        },
                                         onBeginHistory = viewModel::beginHistoryBatch,
                                         onEndHistory = viewModel::endHistoryBatch
                                     )
@@ -396,10 +574,19 @@ fun PoserScreen(
                                     camera = uiState.camera,
                                     strings = strings,
                                     onSelectProjection = viewModel::setCameraProjection,
-                                    onSelectPreset = viewModel::setCameraPreset,
-                                    onFovChange = viewModel::setPerspectiveFov,
+                                    onSelectPreset = { preset, projection ->
+                                        if (isWasmMode) wasmController.setCameraPreset(preset)
+                                        viewModel.setCameraPreset(preset, projection)
+                                    },
+                                    onFovChange = { fov ->
+                                        if (isWasmMode) wasmController.setFov(fov)
+                                        viewModel.setPerspectiveFov(fov)
+                                    },
                                     onDistanceChange = viewModel::setCameraDistance,
-                                    onFrameSelected = viewModel::frameSelected,
+                                    onFrameSelected = {
+                                        if (isWasmMode) wasmController.frameSelected()
+                                        viewModel.frameSelected()
+                                    },
                                     onResetCamera = viewModel::resetCamera,
                                     savedViews = uiState.savedCameraViews,
                                     onSaveCameraView = viewModel::saveCameraView,
@@ -413,10 +600,16 @@ fun PoserScreen(
                                     azimuthDeg = uiState.light.azimuthDeg,
                                     elevationDeg = uiState.light.elevationDeg,
                                     strings = strings,
-                                    onBrightnessChange = viewModel::setBrightness,
+                                    onBrightnessChange = { v ->
+                                        if (isWasmMode) wasmController.setBrightness(v)
+                                        viewModel.setBrightness(v)
+                                    },
                                     onColorTempChange = viewModel::setColorTemperature,
                                     onColorTempPreset = viewModel::applyColorTempPreset,
-                                    onGiStrengthChange = viewModel::setGiStrength,
+                                    onGiStrengthChange = { v ->
+                                        if (isWasmMode) wasmController.setGiStrength(v)
+                                        viewModel.setGiStrength(v)
+                                    },
                                     onDirectionChange = viewModel::setLightDirection,
                                     onBeginHistory = viewModel::beginHistoryBatch,
                                     onEndHistory = viewModel::endHistoryBatch,
@@ -440,7 +633,19 @@ fun PoserScreen(
                                         uiState = uiState,
                                         strings = strings,
                                         onToggleBodyHair = viewModel::setMaterialEditBody,
-                                        onColorChange = viewModel::updateSelectedColor,
+                                        onColorChange = { color ->
+                                            if (isWasmMode) {
+                                                val isHairTarget = uiState.selectedPart == SelectedPart.HEAD ||
+                                                    uiState.selectedPart == SelectedPart.HAIR ||
+                                                    (uiState.selectedPart == SelectedPart.SKEL_MODEL && !uiState.materialEditBody)
+                                                if (isHairTarget) {
+                                                    wasmController.setHairColor(color)
+                                                } else {
+                                                    wasmController.setBodyColor(color)
+                                                }
+                                            }
+                                            viewModel.updateSelectedColor(color)
+                                        },
                                         onBeginHistory = viewModel::beginHistoryBatch,
                                         onEndHistory = viewModel::endHistoryBatch,
                                         onCommitSwatchHistory = viewModel::commitHistorySnapshot,
@@ -454,7 +659,10 @@ fun PoserScreen(
                                 ) {
                                     HairMenuContent(
                                         strings = strings,
-                                        onSelectHair = viewModel::selectHair
+                                        onSelectHair = { style ->
+                                            if (isWasmMode) wasmController.selectHair(style)
+                                            viewModel.selectHair(style)
+                                        }
                                     )
                                 }
                                 SideMenu.JOINT_MENU -> if (
@@ -623,9 +831,9 @@ fun PoserScreen(
             )
         }
 
-        // Polished Asset & Engine Download Progress Overlay
+        // Polished Asset & Engine Download Progress Overlay (Native GLES mode)
         EngineLoadingOverlay(
-            visible = uiState.isLoadingOverlayVisible,
+            visible = !isWasmMode && uiState.isLoadingOverlayVisible,
             progress = uiState.loadingProgress,
             strings = strings
         )

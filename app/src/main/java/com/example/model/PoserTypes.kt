@@ -52,6 +52,11 @@ enum class SideMenu {
     SCENES_MENU
 }
 
+enum class RendererMode {
+    NATIVE_GLES,
+    WASM_MESH
+}
+
 enum class BodyMeshStyle(val key: String) {
     ORGANIC("organic"),
     PLANAR("planar"),
@@ -230,6 +235,21 @@ enum class CharacterType(
         defaultHairColor = RgbColor(0.20f, 0.18f, 0.24f),
         wasmAssetName = "female_1_7"
     );
+
+    val wasmModelId: String
+        get() = when (this) {
+            FEMALE_NEW -> "female_new"
+            MAN -> "man"
+            FEMALE_1_8 -> "female_1_7"
+            HERO -> "man"
+            AIKO -> "anime_kyo_female"
+            ANIME_GIRL -> "anime_girl"
+            CHIBI_FEMALE -> "anime_girl"
+            CHIBI_MALE -> "anime_kyo_male"
+            ANIME_KYO_FEMALE -> "anime_kyo_female"
+            ANIME_KYO_MALE -> "anime_kyo_male"
+            FEMALE_1_7 -> "female_1_7"
+        }
 
     fun label(s: StudioStrings): String = when (this) {
         FEMALE_NEW -> s.woman

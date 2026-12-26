@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.filled.WebAsset
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -72,6 +73,7 @@ import com.example.i18n.AppLanguage
 import com.example.i18n.StudioStrings
 import com.example.model.CameraPreset
 import com.example.model.ManipulatorMode
+import com.example.model.RendererMode
 import com.example.model.SelectedPart
 import com.example.model.SideMenu
 import com.example.ui.theme.StudioBorder
@@ -110,7 +112,8 @@ fun TopToolbar(
     onSaveScene: () -> Unit = {},
     onLoadScene: () -> Unit = {},
     onExportPng: () -> Unit = {},
-    onToggleShadows: () -> Unit = {}
+    onToggleShadows: () -> Unit = {},
+    onToggleRendererMode: () -> Unit = {}
 ) {
     val isLocked = uiState.selectedCharacter?.locked == true || uiState.selectedProp?.locked == true
     val isRotateMode = uiState.manipulatorMode == ManipulatorMode.ROTATE
@@ -372,8 +375,17 @@ fun TopToolbar(
             }
         }
 
-        // Tools group: Placeholder 3D Geometric Viewer
+        // Tools group: WASM Mesh Renderer toggle & Placeholder 3D Geometric Viewer
         ToolbarGroup(label = strings.groupTools) {
+            ToolButtonItem(
+                icon = Icons.Filled.WebAsset,
+                label = strings.wasmMeshView,
+                contentDesc = stringResource(R.string.cd_wasm_mesh_view),
+                active = uiState.rendererMode == RendererMode.WASM_MESH,
+                testTag = "tool_wasm_mesh_view_button",
+                onClick = onToggleRendererMode
+            )
+            ToolDivider()
             ToolButtonItem(
                 icon = Icons.Filled.Category,
                 label = strings.placeholder3d,

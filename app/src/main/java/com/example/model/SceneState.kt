@@ -80,6 +80,63 @@ data class BodyMorphs(
     )
 }
 
+/**
+ * Nine regional body morph channels matching the magicpose-rebuild WebGL2 vertex shader
+ * uniforms: [chest, breasts, shoulders, waist, hips, buttocks, thighs, upperArms, calves].
+ * Each value is normalized in [-1f, +1f], where 0f keeps the original mesh volume.
+ */
+data class BodyPartMorphs(
+    val chest: Float = 0f,
+    val breasts: Float = 0f,
+    val shoulders: Float = 0f,
+    val waist: Float = 0f,
+    val hips: Float = 0f,
+    val buttocks: Float = 0f,
+    val thighs: Float = 0f,
+    val upperArms: Float = 0f,
+    val calves: Float = 0f
+) {
+    fun clamped(): BodyPartMorphs = BodyPartMorphs(
+        chest = chest.coerceIn(-1f, 1f),
+        breasts = breasts.coerceIn(-1f, 1f),
+        shoulders = shoulders.coerceIn(-1f, 1f),
+        waist = waist.coerceIn(-1f, 1f),
+        hips = hips.coerceIn(-1f, 1f),
+        buttocks = buttocks.coerceIn(-1f, 1f),
+        thighs = thighs.coerceIn(-1f, 1f),
+        upperArms = upperArms.coerceIn(-1f, 1f),
+        calves = calves.coerceIn(-1f, 1f)
+    )
+
+    fun toFloatArray(): FloatArray = floatArrayOf(
+        chest, breasts, shoulders, waist, hips, buttocks, thighs, upperArms, calves
+    )
+
+    fun isNeutral(): Boolean =
+        chest == 0f && breasts == 0f && shoulders == 0f &&
+            waist == 0f && hips == 0f && buttocks == 0f &&
+            thighs == 0f && upperArms == 0f && calves == 0f
+
+    companion object {
+        fun fromEffective(global: BodyMorphs, parts: BodyPartMorphs): FloatArray {
+            val m = global.muscle.coerceIn(0f, 1f)
+            val w = global.weight.coerceIn(0f, 1f)
+            val s = global.skinny.coerceIn(0f, 1f)
+            return floatArrayOf(
+                (parts.chest + m * 0.55f + w * 0.45f - s * 0.45f).coerceIn(-1f, 1f),
+                (parts.breasts + w * 0.35f - s * 0.30f).coerceIn(-1f, 1f),
+                (parts.shoulders + m * 0.85f + w * 0.15f - s * 0.30f).coerceIn(-1f, 1f),
+                (parts.waist - m * 0.25f + w * 0.85f - s * 0.65f).coerceIn(-1f, 1f),
+                (parts.hips + m * 0.10f + w * 0.75f - s * 0.50f).coerceIn(-1f, 1f),
+                (parts.buttocks + m * 0.20f + w * 0.75f - s * 0.45f).coerceIn(-1f, 1f),
+                (parts.thighs + m * 0.55f + w * 0.65f - s * 0.55f).coerceIn(-1f, 1f),
+                (parts.upperArms + m * 0.80f + w * 0.45f - s * 0.50f).coerceIn(-1f, 1f),
+                (parts.calves + m * 0.50f + w * 0.35f - s * 0.45f).coerceIn(-1f, 1f)
+            )
+        }
+    }
+}
+
 data class PbrMaterial(
     val roughness: Float = 0.62f, // 0.08..1.0
     val metallic: Float = 0.0f    // 0.0..1.0
@@ -174,6 +231,7 @@ data class CharacterEntity(
     val bodyMeshStyleOverride: BodyMeshStyle? = null,
     val bodyProportionsOverride: BodyProportions? = null,
     val bodyMorphs: BodyMorphs = BodyMorphs(),
+    val bodyPartMorphs: BodyPartMorphs = BodyPartMorphs(),
     val material: PbrMaterial = PbrMaterial(),
     val customMeshId: String? = null,
     val customName: String? = null
@@ -182,6 +240,9 @@ data class CharacterEntity(
         get() = customMeshId != null
 
     fun displayName(strings: StudioStrings): String = customName ?: type.label(strings)
+
+    fun effectiveWasmBodyPartMorphs(): FloatArray =
+        BodyPartMorphs.fromEffective(bodyMorphs, bodyPartMorphs)
 
     val effectiveMeshStyle: BodyMeshStyle
         get() = bodyMeshStyleOverride
@@ -197,10 +258,15 @@ data class CharacterEntity(
         get() {
             val base = baseProportions
             val m = bodyMorphs
-            val bulkFactor = 1f + m.muscle * 0.26f + m.weight * 0.34f - m.skinny * 0.24f
-            val shoulderFactor = 1f + m.muscle * 0.18f + m.weight * 0.12f - m.skinny * 0.12f
-            val hipFactor = 1f + m.weight * 0.24f + m.muscle * 0.05f - m.skinny * 0.12f
-            val depthFactor = 1f + m.muscle * 0.14f + m.weight * 0.28f - m.skinny * 0.16f
+            val p = bodyPartMorphs
+            val bulkFactor = 1f + m.muscle * 0.26f + m.weight * 0.34f - m.skinny * 0.24f +
+                (p.upperArms + p.thighs + p.calves) * 0.08f
+            val shoulderFactor = 1f + m.muscle * 0.18f + m.weight * 0.12f - m.skinny * 0.12f +
+                p.shoulders * 0.22f
+            val hipFactor = 1f + m.weight * 0.24f + m.muscle * 0.05f - m.skinny * 0.12f +
+                p.hips * 0.20f + p.buttocks * 0.06f
+            val depthFactor = 1f + m.muscle * 0.14f + m.weight * 0.28f - m.skinny * 0.16f +
+                p.chest * 0.18f + p.breasts * 0.12f + p.waist * 0.10f
             return BodyProportions(
                 heightScale = base.heightScale,
                 shoulderWidth = (base.shoulderWidth * shoulderFactor).coerceIn(0.65f, 1.55f),
