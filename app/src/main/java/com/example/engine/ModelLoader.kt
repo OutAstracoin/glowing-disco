@@ -604,16 +604,15 @@ object ModelLoader {
                 val i3 = v * 3
                 if (hasPrimSkin) {
                     val i4 = v * 4
-                    val map = skinJointMap!!
-                    val j0 = map.getOrNull(jointIds!![i4]) ?: 0
-                    val j1 = map.getOrNull(jointIds[i4 + 1]) ?: 0
-                    val j2 = map.getOrNull(jointIds[i4 + 2]) ?: 0
-                    val j3 = map.getOrNull(jointIds[i4 + 3]) ?: 0
+                    val j0 = skinJointMap.getOrNull(jointIds[i4]) ?: 0
+                    val j1 = skinJointMap.getOrNull(jointIds[i4 + 1]) ?: 0
+                    val j2 = skinJointMap.getOrNull(jointIds[i4 + 2]) ?: 0
+                    val j3 = skinJointMap.getOrNull(jointIds[i4 + 3]) ?: 0
                     out.addVertex(
                         worldPos[i3], worldPos[i3 + 1], worldPos[i3 + 2],
                         worldNorm[i3], worldNorm[i3 + 1], worldNorm[i3 + 2],
                         j0.coerceAtLeast(0), j1.coerceAtLeast(0), j2.coerceAtLeast(0), j3.coerceAtLeast(0),
-                        jointWeights!![i4], jointWeights[i4 + 1], jointWeights[i4 + 2], jointWeights[i4 + 3]
+                        jointWeights[i4], jointWeights[i4 + 1], jointWeights[i4 + 2], jointWeights[i4 + 3]
                     )
                 } else {
                     out.addVertex(

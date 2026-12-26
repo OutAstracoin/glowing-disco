@@ -1,0 +1,683 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data:; connect-src 'self' blob: data:; img-src 'self' blob: data:; media-src 'self' blob: data:;" />
+  <title>Magic Poser Mesh Renderer</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #141720;
+      touch-action: none;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    #canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border: 0;
+      outline: none;
+      touch-action: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
+  <script>
+    (function () {
+      var canvasElement = document.getElementById('canvas');
+      var bodyMorphProfileIds = {
+        man: 0,
+        anime_kyo_male: 1,
+        anime_kyo_female: 2,
+        female_1_7: 3,
+        anime_girl: 4,
+        female_new: 5
+      };
+      var profileIdToModel = {
+        0: 'man',
+        1: 'anime_kyo_male',
+        2: 'anime_kyo_female',
+        3: 'female_1_7',
+        4: 'anime_girl',
+        5: 'female_new'
+      };
+      var lastModelId = 'female_new';
+      var lastProgress = 0;
+
+      function emit(payload) {
+        try {
+          if (window.AndroidBridge && typeof window.AndroidBridge.onEvent === 'function') {
+            window.AndroidBridge.onEvent(JSON.stringify(payload));
+          }
+        } catch (err) {
+          console.error('Bridge emit failed', err);
+        }
+      }
+
+      function sizeCanvas() {
+        var w = Math.max(1, Math.floor(window.innerWidth));
+        var h = Math.max(1, Math.floor(window.innerHeight));
+        canvasElement.width = w;
+        canvasElement.height = h;
+        if (window.wasmReady && window.wasm && typeof window.wasm.Resize === 'function') {
+          try { window.wasm.Resize(w, h); } catch (_) {}
+        }
+        return [w, h];
+      }
+
+      sizeCanvas();
+
+      // Create and guard a single WebGL2 context directly on #canvas (no throwaway probe context)
+      // so Emscripten reuses it with optimal attributes and zero unguarded initial draw calls.
+      var wasmOk = false;
+      var primaryGl = null;
+      var origGetContext = canvasElement.getContext.bind(canvasElement);
+      var preferredGlAttrs = {
+        alpha: false,
+        antialias: false,
+        depth: true,
+        stencil: true,
+        preserveDrawingBuffer: false,
+        powerPreference: 'high-performance'
+      };
+      try {
+        wasmOk = typeof WebAssembly === 'object' && typeof WebAssembly.instantiate === 'function';
+        if (wasmOk) {
+          primaryGl = origGetContext('webgl2', preferredGlAttrs);
+        }
+      } catch (_) {
+        primaryGl = null;
+      }
+
+      if (!wasmOk || !primaryGl) {
+        emit({
+          type: 'unsupported',
+          reason: !wasmOk ? 'WebAssembly is not available in WebView.' : 'WebGL 2 is not available on this device.'
+        });
+        return;
+      }
+
+      installFallbackTextureGuard(primaryGl);
+
+      canvasElement.getContext = function (type, attrs) {
+        if (type === 'webgl2') {
+          return primaryGl;
+        }
+        var ctx = origGetContext(type, attrs);
+        if (ctx && (type === 'webgl' || type === 'experimental-webgl')) {
+          installFallbackTextureGuard(ctx);
+        }
+        return ctx;
+      };
+
+      function getApi() {
+        return (window.wasmReady && window.wasm) ? window.wasm : null;
+      }
+
+      function readVec3(api, fnName) {
+        if (!api || typeof api[fnName] !== 'function') return [0, 0, 0];
+        var ptr = api[fnName]();
+        return [0, 4, 8].map(function (off) { return api.getValue(ptr + off, 'float'); });
+      }
+
+      function emitSelectionState() {
+        var api = getApi();
+        if (!api) return;
+        var selection = typeof api.GetSelectedPart === 'function' ? api.GetSelectedPart() : 0;
+        var status = typeof window.getBodyMorphTargetStatus === 'function'
+          ? window.getBodyMorphTargetStatus()
+          : 'unlocked';
+        emit({
+          type: 'selection',
+          selection: selection,
+          morphStatus: status,
+          targetModelId: lastModelId,
+          supportsBodyMorphs: typeof window.setBodyPartMorphValues === 'function'
+        });
+      }
+
+      function callApi(name, args) {
+        var api = getApi();
+        if (!api || typeof api[name] !== 'function') return false;
+        var placement = (name === 'AddModel' && typeof window.freeCharacterX === 'function')
+          ? window.freeCharacterX()
+          : 0;
+        var followTarget = (name === 'ApplyBodyPose' || name === 'SetObjectPos' || name === 'SetScale')
+          && (typeof window.isSelectedMorphTarget === 'function' && window.isSelectedMorphTarget())
+          && api.GetSelectedPart() === 5;
+        api[name].apply(api, args || []);
+        if (placement) {
+          var pos = readVec3(api, 'GetObjectPos');
+          api.SetObjectPos(pos[0] + placement, pos[1], pos[2]);
+          api.FrameSelected();
+        }
+        if (followTarget && typeof window.lockBodyMorphToSelected === 'function') {
+          window.lockBodyMorphToSelected();
+        }
+        return true;
+      }
+
+      canvasElement.addEventListener('webglcontextlost', function (event) {
+        event.preventDefault();
+        emit({ type: 'error', reason: 'WebGL context lost. Switch renderer or reload.' });
+      }, false);
+
+      canvasElement.addEventListener('click', function () {
+        var api = getApi();
+        if (!api) return;
+        var sel = api.GetSelectedPart();
+        if (sel === 5 && typeof window.getBodyMorphTargetStatus === 'function' && window.getBodyMorphTargetStatus() === 'unlocked') {
+          var profile = bodyMorphProfileIds[lastModelId] != null ? bodyMorphProfileIds[lastModelId] : 0;
+          if (typeof window.setBodyMorphProfile === 'function') window.setBodyMorphProfile(profile);
+          if (typeof window.lockBodyMorphToSelected === 'function') window.lockBodyMorphToSelected(profile);
+        }
+        emitSelectionState();
+      }, false);
+
+      window.addEventListener('poser-morph-locked', function (event) {
+        var modelId = profileIdToModel[event.detail] || lastModelId;
+        lastModelId = modelId;
+        emit({
+          type: 'morphLocked',
+          modelId: modelId,
+          morphStatus: 'locked'
+        });
+      });
+
+      window.addEventListener('resize', sizeCanvas);
+      if (typeof ResizeObserver === 'function') {
+        new ResizeObserver(sizeCanvas).observe(document.documentElement);
+      }
+
+      function reportProgress(p, msg) {
+        var clamped = Math.max(lastProgress, Math.min(0.98, p));
+        lastProgress = clamped;
+        emit({ type: 'progress', value: clamped, message: msg || '' });
+      }
+
+      window.Module = {
+        preRun: [],
+        postRun: [],
+        locateFile: function (path) {
+          return '/renderer/' + String(path).split('/').pop();
+        },
+        print: function () {},
+        printErr: function (message) {
+          console.error(message);
+        },
+        canvas: canvasElement,
+        setStatus: function (message) {
+          if (!message) return;
+          var match = /\((\d+)\s*\/\s*(\d+)\)/.exec(message);
+          if (match) {
+            var loaded = Number(match[1]);
+            var total = Math.max(1, Number(match[2]));
+            reportProgress(0.05 + 0.78 * (loaded / total), message);
+          } else if (/init/i.test(message)) {
+            reportProgress(0.90, message);
+          } else if (/download|load/i.test(message)) {
+            reportProgress(Math.max(lastProgress, 0.08), message);
+          }
+        },
+        totalDependencies: 0,
+        monitorRunDependencies: function (remaining) {
+          this.totalDependencies = Math.max(this.totalDependencies, remaining);
+          if (remaining === 0) {
+            reportProgress(0.92, 'Initializing WebGL2 renderer…');
+          } else {
+            var completed = this.totalDependencies - remaining;
+            reportProgress(0.75 + 0.16 * (completed / Math.max(1, this.totalDependencies)), 'Preparing assets…');
+          }
+        },
+        onRuntimeInitialized: function () {
+          try {
+            var dims = sizeCanvas();
+            Module.ccall('InitContextWebAssembly', 'void', ['number', 'number'], [dims[0], dims[1]]);
+            if (typeof window.initBodyMorphShaderBridge === 'function') {
+              window.initBodyMorphShaderBridge();
+            }
+            if (window.Module && window.Module.ctx && window.Module.ctx !== primaryGl) {
+              installFallbackTextureGuard(window.Module.ctx);
+            }
+            window.wasmReady = true;
+            window.dispatchEvent(new Event('poser-ready'));
+            emit({
+              type: 'ready',
+              supportsBodyMorphs: typeof window.setBodyPartMorphValues === 'function',
+              morphStatus: typeof window.getBodyMorphTargetStatus === 'function' ? window.getBodyMorphTargetStatus() : 'unlocked',
+              targetModelId: lastModelId,
+              selection: getApi() ? getApi().GetSelectedPart() : 0
+            });
+          } catch (err) {
+            emit({ type: 'error', reason: String(err && err.message ? err.message : err) });
+          }
+        }
+      };
+
+      function installFallbackTextureGuard(gl) {
+        if (!gl || gl.__fallbackTexGuardInstalled) return;
+        if (typeof gl.isContextLost === 'function' && gl.isContextLost()) return;
+
+        var isWebGL2 = typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext;
+        var origActiveTexture = gl.activeTexture.bind(gl);
+        var origBindTexture = gl.bindTexture.bind(gl);
+        var origDeleteTexture = gl.deleteTexture.bind(gl);
+        var origUseProgram = gl.useProgram.bind(gl);
+        var origLinkProgram = gl.linkProgram.bind(gl);
+
+        var prevActive = gl.getParameter(gl.ACTIVE_TEXTURE);
+        var prevTex2D = gl.getParameter(gl.TEXTURE_BINDING_2D);
+        var prevCube = gl.getParameter(gl.TEXTURE_BINDING_CUBE_MAP);
+
+        origActiveTexture(gl.TEXTURE0);
+        var unit0Tex2D = gl.getParameter(gl.TEXTURE_BINDING_2D);
+        var unit0Cube = gl.getParameter(gl.TEXTURE_BINDING_CUBE_MAP);
+        var whitePixel = new Uint8Array([255, 255, 255, 255]);
+
+        var fallbackTex2D = gl.createTexture();
+        origBindTexture(gl.TEXTURE_2D, fallbackTex2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, whitePixel);
+
+        var fallbackDepth2D = null;
+        if (isWebGL2) {
+          fallbackDepth2D = gl.createTexture();
+          origBindTexture(gl.TEXTURE_2D, fallbackDepth2D);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+          gl.texImage2D(
+            gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT16, 1, 1, 0,
+            gl.DEPTH_COMPONENT, gl.UNSIGNED_SHORT, null
+          );
+        }
+
+        var fallbackCube = gl.createTexture();
+        origBindTexture(gl.TEXTURE_CUBE_MAP, fallbackCube);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        if (isWebGL2 && gl.TEXTURE_WRAP_R) {
+          gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+        }
+        for (var f = 0; f < 6; f++) {
+          gl.texImage2D(
+            gl.TEXTURE_CUBE_MAP_POSITIVE_X + f, 0, gl.RGBA, 1, 1, 0,
+            gl.RGBA, gl.UNSIGNED_BYTE, whitePixel
+          );
+        }
+
+        origBindTexture(gl.TEXTURE_2D, unit0Tex2D);
+        origBindTexture(gl.TEXTURE_CUBE_MAP, unit0Cube);
+        if (prevActive !== gl.TEXTURE0) {
+          origActiveTexture(prevActive);
+          origBindTexture(gl.TEXTURE_2D, prevTex2D);
+          origBindTexture(gl.TEXTURE_CUBE_MAP, prevCube);
+        }
+
+        var trackedUnit = prevActive;
+        var currentProgram = gl.getParameter(gl.CURRENT_PROGRAM);
+        var programStates = new WeakMap();
+        var pendingUnits = new WeakMap();
+        var locMeta = new WeakMap();
+        var samplerShadowType = isWebGL2 ? gl.SAMPLER_2D_SHADOW : -1;
+
+        var origGetUniformLocation = gl.getUniformLocation.bind(gl);
+        var origUniform1i = gl.uniform1i.bind(gl);
+        var origUniform1iv = typeof gl.uniform1iv === 'function' ? gl.uniform1iv.bind(gl) : null;
+
+        function normalizeUniformName(name) {
+          return name ? name.replace(/\[0\]$/, '') : '';
+        }
+
+        function setTrackedUniformUnit(program, name, unit) {
+          if (!program || !name) return;
+          var units = pendingUnits.get(program);
+          if (!units) {
+            units = Object.create(null);
+            pendingUnits.set(program, units);
+          }
+          units[name] = unit;
+          var state = programStates.get(program);
+          if (state) {
+            var list = state.samplers;
+            for (var k = 0; k < list.length; k++) {
+              if (list[k].name === name) {
+                list[k].unit = unit;
+                break;
+              }
+            }
+          }
+        }
+
+        function getSamplersForProgram(program) {
+          if (!program) return null;
+          var state = programStates.get(program);
+          if (state !== undefined) return state.samplers;
+          var list = [];
+          var units = pendingUnits.get(program);
+          var count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS) || 0;
+          for (var u = 0; u < count; u++) {
+            var info = gl.getActiveUniform(program, u);
+            if (!info) continue;
+            if (info.type === gl.SAMPLER_2D || info.type === gl.SAMPLER_CUBE || info.type === samplerShadowType) {
+              var cleanName = normalizeUniformName(info.name);
+              var unit = (units && cleanName in units) ? units[cleanName] : 0;
+              list.push({ name: cleanName, type: info.type, unit: unit });
+            }
+          }
+          programStates.set(program, { samplers: list });
+          return list;
+        }
+
+        gl.getUniformLocation = function (program, name) {
+          var loc = origGetUniformLocation(program, name);
+          if (loc && program && name) {
+            locMeta.set(loc, { program: program, name: normalizeUniformName(name) });
+          }
+          return loc;
+        };
+        gl.uniform1i = function (location, value) {
+          if (location) {
+            var meta = locMeta.get(location);
+            if (meta) setTrackedUniformUnit(meta.program, meta.name, value);
+          }
+          return origUniform1i(location, value);
+        };
+        if (origUniform1iv) {
+          gl.uniform1iv = function (location, values) {
+            if (location && values && values.length > 0) {
+              var meta = locMeta.get(location);
+              if (meta) setTrackedUniformUnit(meta.program, meta.name, values[0]);
+            }
+            return origUniform1iv(location, values);
+          };
+        }
+        gl.useProgram = function (program) {
+          currentProgram = program || null;
+          return origUseProgram(program);
+        };
+        gl.linkProgram = function (program) {
+          if (program) {
+            programStates.delete(program);
+            pendingUnits.delete(program);
+          }
+          return origLinkProgram(program);
+        };
+        gl.activeTexture = function (unit) {
+          trackedUnit = unit;
+          return origActiveTexture(unit);
+        };
+        gl.bindTexture = function (target, texture) {
+          if (trackedUnit === gl.TEXTURE0) {
+            if (target === gl.TEXTURE_2D) unit0Tex2D = texture || null;
+            else if (target === gl.TEXTURE_CUBE_MAP) unit0Cube = texture || null;
+          }
+          return origBindTexture(target, texture);
+        };
+        gl.deleteTexture = function (texture) {
+          if (texture) {
+            if (texture === unit0Tex2D) unit0Tex2D = null;
+            if (texture === unit0Cube) unit0Cube = null;
+          }
+          return origDeleteTexture(texture);
+        };
+
+        var drawMethods = ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced'];
+        for (var i = 0; i < drawMethods.length; i++) {
+          var method = drawMethods[i];
+          if (typeof gl[method] !== 'function') continue;
+          (function (origDraw) {
+            gl[method] = function () {
+              var bound2D = false;
+              var boundCube = false;
+              var savedUnit = trackedUnit;
+
+              if ((!unit0Tex2D || !unit0Cube) && currentProgram) {
+                var samplers = getSamplersForProgram(currentProgram);
+                var need2D = false;
+                var needDepth2D = false;
+                var needCube = false;
+                if (samplers) {
+                  for (var s = 0; s < samplers.length; s++) {
+                    var item = samplers[s];
+                    if (item.unit !== 0) continue;
+                    if (item.type === gl.SAMPLER_CUBE) needCube = true;
+                    else if (item.type === samplerShadowType) needDepth2D = true;
+                    else if (item.type === gl.SAMPLER_2D) need2D = true;
+                  }
+                }
+                if ((need2D || needDepth2D) && !unit0Tex2D) {
+                  if (savedUnit !== gl.TEXTURE0) origActiveTexture(gl.TEXTURE0);
+                  origBindTexture(gl.TEXTURE_2D, (needDepth2D && !need2D && fallbackDepth2D) ? fallbackDepth2D : fallbackTex2D);
+                  bound2D = true;
+                }
+                if (needCube && !unit0Cube) {
+                  if (!bound2D && savedUnit !== gl.TEXTURE0) origActiveTexture(gl.TEXTURE0);
+                  origBindTexture(gl.TEXTURE_CUBE_MAP, fallbackCube);
+                  boundCube = true;
+                }
+              }
+
+              try {
+                return origDraw.apply(gl, arguments);
+              } finally {
+                if (bound2D) origBindTexture(gl.TEXTURE_2D, null);
+                if (boundCube) origBindTexture(gl.TEXTURE_CUBE_MAP, null);
+                if ((bound2D || boundCube) && savedUnit !== gl.TEXTURE0) origActiveTexture(savedUnit);
+              }
+            };
+          })(gl[method].bind(gl));
+        }
+
+        gl.__fallbackTexGuardInstalled = true;
+      }
+
+      window.MagicPoserBridge = {
+        ready: function () { return Boolean(getApi()); },
+        addModel: function (modelId, resetMorphs) {
+          var id = bodyMorphProfileIds[modelId] != null ? modelId : 'man';
+          var profile = bodyMorphProfileIds[id];
+          lastModelId = id;
+          if (typeof window.setBodyMorphProfile === 'function') window.setBodyMorphProfile(profile);
+          var ok = callApi('AddModel', [id]);
+          if (ok && resetMorphs && typeof window.setBodyPartMorphValues === 'function') {
+            window.setBodyPartMorphValues([0, 0, 0, 0, 0, 0, 0, 0, 0]);
+          }
+          if (typeof window.lockBodyMorphToSelected === 'function') window.lockBodyMorphToSelected(profile);
+          emitSelectionState();
+          return ok;
+        },
+        changeModel: function (modelId) {
+          var id = bodyMorphProfileIds[modelId] != null ? modelId : 'man';
+          var profile = bodyMorphProfileIds[id];
+          lastModelId = id;
+          if (typeof window.setBodyMorphProfile === 'function') window.setBodyMorphProfile(profile);
+          var ok = callApi('ChangeModel', [id]);
+          if (typeof window.lockBodyMorphToSelected === 'function') window.lockBodyMorphToSelected(profile);
+          emitSelectionState();
+          return ok;
+        },
+        addProp: function (propId) {
+          var ok = callApi('AddProp', [propId]);
+          emitSelectionState();
+          return ok;
+        },
+        applyBodyPose: function (poseIndex) {
+          return callApi('ApplyBodyPose', [Math.max(0, Math.min(24, Number(poseIndex) || 0))]);
+        },
+        applyHandPose: function (poseIndex, isLeft) {
+          return callApi(isLeft ? 'ApplyLeftHandPose' : 'ApplyRightHandPose', [Math.max(0, Math.min(29, Number(poseIndex) || 0))]);
+        },
+        setHandMode: function (enabled) {
+          return callApi('ToggleHandMode', [enabled ? 1 : 0]);
+        },
+        addHair: function (hairId) {
+          return callApi('AddHair', [hairId]);
+        },
+        removeHair: function () {
+          return callApi('RemoveHair', []);
+        },
+        setBodyColor: function (r, g, b) {
+          return callApi('SetMaterialColor', [Number(r) || 0, Number(g) || 0, Number(b) || 0]);
+        },
+        setHairColor: function (r, g, b) {
+          return callApi('SetHairMaterialColor', [Number(r) || 0, Number(g) || 0, Number(b) || 0]);
+        },
+        setGrid: function (on) {
+          return callApi('SetGridLines', [on ? 1 : 0]);
+        },
+        setSky: function (on) {
+          return callApi('SetSky', [on ? 1 : 0]);
+        },
+        setUnderwear: function (on) {
+          return callApi('SetUnderwear', [on ? 1 : 0]);
+        },
+        setPreview: function (on) {
+          return callApi('SetPreviewMode', [on ? 1 : 0]);
+        },
+        setBrightness: function (v) {
+          return callApi('SetBrightness', [Math.max(0, Math.min(1, Number(v) || 0))]);
+        },
+        setGiStrength: function (v) {
+          return callApi('SetGIStrength', [Math.max(0, Math.min(1, Number(v) || 0))]);
+        },
+        setFov: function (deg) {
+          return callApi('SetPerspective', [Math.max(30, Math.min(90, Number(deg) || 35))]);
+        },
+        setView: function (index) {
+          return callApi('SetView', [Number(index) || 0]);
+        },
+        frameSelected: function () {
+          return callApi('FrameSelected', []);
+        },
+        setLock: function (on) {
+          return callApi('Lock', [on ? 1 : 0]);
+        },
+        setManipulatorMode: function (rotate) {
+          return callApi('SetManipulatorMode', [rotate ? 1 : 0]);
+        },
+        setObjectPos: function (x, y, z) {
+          return callApi('SetObjectPos', [Number(x) || 0, Number(y) || 0, Number(z) || 0]);
+        },
+        setScale: function (s) {
+          return callApi('SetScale', [Math.max(0.1, Number(s) || 1)]);
+        },
+        setPropScale: function (x, y, z) {
+          return callApi('SetPropScale', [Math.max(0.1, Number(x) || 1), Math.max(0.1, Number(y) || 1), Math.max(0.1, Number(z) || 1)]);
+        },
+        duplicate: function () {
+          var ok = callApi('Duplicate', []);
+          emitSelectionState();
+          return ok;
+        },
+        remove: function () {
+          var ok = callApi('Remove', []);
+          emitSelectionState();
+          return ok;
+        },
+        resetPose: function () {
+          return callApi('ResetPose', []);
+        },
+        undo: function () {
+          return callApi('Undo', []);
+        },
+        redo: function () {
+          return callApi('Redo', []);
+        },
+        lockBodyMorphToSelected: function (modelId) {
+          var id = bodyMorphProfileIds[modelId] != null ? modelId : lastModelId;
+          var profile = bodyMorphProfileIds[id] != null ? bodyMorphProfileIds[id] : 0;
+          lastModelId = id;
+          if (typeof window.setBodyMorphProfile === 'function') window.setBodyMorphProfile(profile);
+          if (typeof window.lockBodyMorphToSelected === 'function') {
+            window.lockBodyMorphToSelected(profile);
+            emit({
+              type: 'morphStatus',
+              modelId: id,
+              morphStatus: window.getBodyMorphTargetStatus ? window.getBodyMorphTargetStatus() : 'waiting'
+            });
+            return true;
+          }
+          return false;
+        },
+        setBodyPartMorphValues: function (values, modelId) {
+          if (typeof window.setBodyPartMorphValues !== 'function') return false;
+          var arr = Array.isArray(values) ? values : [];
+          var normalized = [];
+          for (var i = 0; i < 9; i++) {
+            var num = Number(arr[i]);
+            normalized.push(Number.isFinite(num) ? Math.max(-1, Math.min(1, num)) : 0);
+          }
+          if (modelId && bodyMorphProfileIds[modelId] != null) {
+            lastModelId = modelId;
+            if (typeof window.setBodyMorphProfile === 'function') {
+              window.setBodyMorphProfile(bodyMorphProfileIds[modelId]);
+            }
+          }
+          var status = typeof window.getBodyMorphTargetStatus === 'function'
+            ? window.getBodyMorphTargetStatus()
+            : 'unlocked';
+          if (status === 'unlocked' && normalized.some(function (v) { return Math.abs(v) > 0.001; })) {
+            var profile = bodyMorphProfileIds[lastModelId] != null ? bodyMorphProfileIds[lastModelId] : 0;
+            if (typeof window.lockBodyMorphToSelected === 'function') {
+              window.lockBodyMorphToSelected(profile);
+            }
+          }
+          window.setBodyPartMorphValues(normalized);
+          return true;
+        },
+        syncInitialCharacter: function (modelId, hairId, bodyColor, hairColor, morphValues, settings) {
+          if (!getApi()) return false;
+          if (settings) {
+            callApi('SetGridLines', [settings.grid ? 1 : 0]);
+            callApi('SetSky', [settings.sky ? 1 : 0]);
+            callApi('SetUnderwear', [settings.sportswear ? 1 : 0]);
+            callApi('SetBrightness', [Math.max(0, Math.min(1, Number(settings.brightness) || 0.9))]);
+            callApi('SetGIStrength', [Math.max(0, Math.min(1, Number(settings.giStrength) || 0.5))]);
+            callApi('SetPerspective', [Math.max(30, Math.min(90, Number(settings.fov) || 42))]);
+          }
+          var sel = getApi().GetSelectedPart();
+          if (sel !== 5 && modelId) {
+            this.addModel(modelId, false);
+          } else if (modelId) {
+            this.lockBodyMorphToSelected(modelId);
+          }
+          if (hairId && hairId !== 'naked') {
+            callApi('AddHair', [hairId]);
+          }
+          if (Array.isArray(bodyColor) && bodyColor.length === 3) {
+            callApi('SetMaterialColor', bodyColor);
+          }
+          if (Array.isArray(hairColor) && hairColor.length === 3) {
+            callApi('SetHairMaterialColor', hairColor);
+          }
+          if (Array.isArray(morphValues)) {
+            this.setBodyPartMorphValues(morphValues, modelId);
+          }
+          emitSelectionState();
+          return true;
+        }
+      };
+
+      emit({ type: 'progress', value: 0.04, message: 'Loading renderer scripts…' });
+    })();
+  </script>
+  <script src="/renderer/initWasmFunctions.js"></script>
+  <script src="/renderer/index.js" onload="window.initWasmFunctions && window.initWasmFunctions()"></script>
+</body>
+</html>

@@ -367,7 +367,7 @@ fun ScenesPanel(
             },
             dismissButton = {
                 TextButton(onClick = { renamingSlot = null }) {
-                    Text(strings.exitDrag, color = TextSecondary)
+                    Text(strings.cancel, color = TextSecondary)
                 }
             }
         )

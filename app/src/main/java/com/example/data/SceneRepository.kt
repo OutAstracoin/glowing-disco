@@ -10,6 +10,7 @@ import com.example.engine.ImportedMeshAsset
 import com.example.engine.ModelLoader
 import com.example.model.BodyMeshStyle
 import com.example.model.BodyMorphs
+import com.example.model.BodyPartMorphs
 import com.example.model.BodyProportions
 import com.example.model.CameraPreset
 import com.example.model.CameraProjection
@@ -538,6 +539,17 @@ object SceneRepository {
             put("weight", ch.bodyMorphs.weight.toDouble())
             put("skinny", ch.bodyMorphs.skinny.toDouble())
         })
+        put("partMorphs", JSONObject().apply {
+            put("chest", ch.bodyPartMorphs.chest.toDouble())
+            put("breasts", ch.bodyPartMorphs.breasts.toDouble())
+            put("shoulders", ch.bodyPartMorphs.shoulders.toDouble())
+            put("waist", ch.bodyPartMorphs.waist.toDouble())
+            put("hips", ch.bodyPartMorphs.hips.toDouble())
+            put("buttocks", ch.bodyPartMorphs.buttocks.toDouble())
+            put("thighs", ch.bodyPartMorphs.thighs.toDouble())
+            put("upperArms", ch.bodyPartMorphs.upperArms.toDouble())
+            put("calves", ch.bodyPartMorphs.calves.toDouble())
+        })
         put("material", encodeMat(ch.material))
         ch.customMeshId?.let { put("customMeshId", it) }
         ch.customName?.let { put("customName", it) }
@@ -563,6 +575,19 @@ object SceneRepository {
                 skinny = m.optDouble("skinny", 0.0).toFloat().coerceIn(0f, 1f)
             )
         } ?: BodyMorphs()
+        val partMorphs = o.optJSONObject("partMorphs")?.let { pm ->
+            BodyPartMorphs(
+                chest = pm.optDouble("chest", 0.0).toFloat(),
+                breasts = pm.optDouble("breasts", 0.0).toFloat(),
+                shoulders = pm.optDouble("shoulders", 0.0).toFloat(),
+                waist = pm.optDouble("waist", 0.0).toFloat(),
+                hips = pm.optDouble("hips", 0.0).toFloat(),
+                buttocks = pm.optDouble("buttocks", 0.0).toFloat(),
+                thighs = pm.optDouble("thighs", 0.0).toFloat(),
+                upperArms = pm.optDouble("upperArms", 0.0).toFloat(),
+                calves = pm.optDouble("calves", 0.0).toFloat()
+            ).clamped()
+        } ?: BodyPartMorphs()
         return CharacterEntity(
             id = o.optString("id", "char_${System.nanoTime()}"),
             type = type,
@@ -581,6 +606,7 @@ object SceneRepository {
             bodyMeshStyleOverride = styleOverride,
             bodyProportionsOverride = propOverride,
             bodyMorphs = morphs,
+            bodyPartMorphs = partMorphs,
             material = decodeMat(o.optJSONObject("material")),
             customMeshId = o.optString("customMeshId").takeIf { it.isNotBlank() },
             customName = o.optString("customName").takeIf { it.isNotBlank() }

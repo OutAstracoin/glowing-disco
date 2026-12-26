@@ -315,6 +315,7 @@ class PoserGLRenderer(
         uSkyZenithLoc = GLES30.glGetUniformLocation(skyProgram, "uSkyZenith")
         uSkyGroundLoc = GLES30.glGetUniformLocation(skyProgram, "uSkyGround")
 
+        customMeshCache.clear()
         initShadowMap()
 
         meshCache[RenderMeshKey.SPHERE] = GpuMesh(MeshGenerator.sphere(0.5f))
@@ -507,7 +508,7 @@ class PoserGLRenderer(
         }
         if (uShadowMapLoc >= 0) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, if (useShadowMap) shadowTex else 0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, shadowTex)
             GLES30.glUniform1i(uShadowMapLoc, 1)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         }
@@ -654,9 +655,9 @@ class PoserGLRenderer(
             m = Math3D.translate(m, prop.position.x, prop.position.y, prop.position.z)
             m = Math3D.rotateEulerDeg(m, prop.rotationEuler.x, prop.rotationEuler.y, prop.rotationEuler.z)
             m = Math3D.scale(m, prop.scale.x, prop.scale.y, prop.scale.z)
-            val meshId = prop.customMeshId
-            val isCustom = prop.type == PropType.CUSTOM_MODEL && meshId != null
-            val mesh = if (isCustom && meshId != null) {
+            val meshId = prop.customMeshId.takeIf { prop.type == PropType.CUSTOM_MODEL }
+            val isCustom = meshId != null
+            val mesh = if (meshId != null) {
                 customMeshCache[meshId] ?: state.importedMeshes[meshId]?.let { asset ->
                     GpuMesh(asset.meshData).also { customMeshCache[meshId] = it }
                 }
@@ -810,6 +811,13 @@ class PoserGLRenderer(
                 GLES30.GL_UNSIGNED_SHORT,
                 null
             )
+            GLES30.glFramebufferTexture2D(
+                GLES30.GL_FRAMEBUFFER,
+                GLES30.GL_DEPTH_ATTACHMENT,
+                GLES30.GL_TEXTURE_2D,
+                shadowTex,
+                0
+            )
             status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
         }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -871,6 +879,7 @@ class PoserGLRenderer(
 
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, shadowFbo)
         GLES30.glViewport(0, 0, shadowMapSize, shadowMapSize)
+        GLES30.glDepthMask(true)
         GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         GLES30.glEnable(GLES30.GL_POLYGON_OFFSET_FILL)
@@ -899,9 +908,9 @@ class PoserGLRenderer(
             m = Math3D.translate(m, prop.position.x, prop.position.y, prop.position.z)
             m = Math3D.rotateEulerDeg(m, prop.rotationEuler.x, prop.rotationEuler.y, prop.rotationEuler.z)
             m = Math3D.scale(m, prop.scale.x, prop.scale.y, prop.scale.z)
-            val meshId = prop.customMeshId
-            val isCustom = prop.type == PropType.CUSTOM_MODEL && meshId != null
-            val mesh = if (isCustom && meshId != null) {
+            val meshId = prop.customMeshId.takeIf { prop.type == PropType.CUSTOM_MODEL }
+            val isCustom = meshId != null
+            val mesh = if (meshId != null) {
                 customMeshCache[meshId] ?: state.importedMeshes[meshId]?.let { asset ->
                     GpuMesh(asset.meshData).also { customMeshCache[meshId] = it }
                 }
