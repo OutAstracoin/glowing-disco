@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import java.util.Locale
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -160,7 +161,7 @@ fun ComposePlaceholder3DViewer(
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
-                        .testTag("placeholder_shape_${shape.name.lowercase()}")
+                        .testTag("placeholder_shape_${shape.name.lowercase(Locale.ROOT)}")
                 ) {
                     Text(
                         text = shape.label,

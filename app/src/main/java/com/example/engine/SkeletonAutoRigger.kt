@@ -2,6 +2,7 @@ package com.example.engine
 
 import com.example.model.JointId
 import com.example.model.Vec3
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -469,7 +470,7 @@ object SkeletonAutoRigger {
     }
 
     private fun matchJointIdByName(rawName: String): JointId? {
-        val n = rawName.lowercase()
+        val n = rawName.lowercase(Locale.ROOT)
             .replace("mixamorig:", "")
             .replace("bip01", "")
             .replace("bip001", "")

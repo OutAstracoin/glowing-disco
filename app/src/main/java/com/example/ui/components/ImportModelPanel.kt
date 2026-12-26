@@ -84,7 +84,7 @@ fun ImportModelPanel(
     }
 
     val assets = uiState.importedMeshes.values
-        .sortedWith(compareByDescending<ImportedMeshAsset> { it.isBundled }.thenBy { it.name.lowercase() })
+        .sortedWith(compareByDescending<ImportedMeshAsset> { it.isBundled }.thenBy { it.name.lowercase(Locale.ROOT) })
     val activeMainMeshId = (uiState.selectedCharacter ?: uiState.characters.firstOrNull())?.customMeshId
 
     Column(

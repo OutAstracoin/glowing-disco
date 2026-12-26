@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import java.util.Locale
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -152,7 +153,7 @@ fun JointControlsMenuContent(
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
-                        .testTag("joint_tab_${grp.name.lowercase()}")
+                        .testTag("joint_tab_${grp.name.lowercase(Locale.ROOT)}")
                 ) {
                     Text(
                         text = label,
@@ -177,7 +178,7 @@ fun JointControlsMenuContent(
                     border = BorderStroke(1.dp, if (isSelected) StudioCyan else StudioBorder),
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .testTag("joint_select_${joint.name.lowercase()}")
+                        .testTag("joint_select_${joint.name.lowercase(Locale.ROOT)}")
                         .clickable {
                             onEndHistory()
                             activeJoint = joint

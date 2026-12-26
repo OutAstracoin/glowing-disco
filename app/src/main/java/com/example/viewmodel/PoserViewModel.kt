@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import android.content.Context
+import java.util.Locale
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.ViewModel
@@ -494,7 +495,7 @@ class PoserViewModel : ViewModel() {
     fun dropPropAt(type: PropType, groundPos: Vec3) {
         endHistoryBatch()
         _uiState.update { cur ->
-            pushHistory(cur, "Drop ${type.key.substringBefore('_').replaceFirstChar { it.uppercase() }}")
+            pushHistory(cur, "Drop ${type.key.substringBefore('_').replaceFirstChar { it.uppercase(Locale.ROOT) }}")
             val newProp = PropEntity(
                 id = "prop_${UUID.randomUUID().toString().take(8)}",
                 type = type,

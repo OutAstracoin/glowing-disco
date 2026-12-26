@@ -287,12 +287,18 @@
           var message = err && err.message ? err.message : String(err);
           if (/exceeds 250 MB/i.test(message)) {
             postError('size_limit', message);
-          } else {
+          } else if (/was empty/i.test(message)) {
+            postError('empty', message);
+          } else if (typeof XMLHttpRequest === 'function') {
             loadWithXhr(url, expectedSize);
+          } else {
+            postError('network', message);
           }
         });
-      } else {
+      } else if (typeof XMLHttpRequest === 'function') {
         loadWithXhr(url, expectedSize);
+      } else {
+        postError('unsupported', 'Neither fetch nor XMLHttpRequest is available in worker.');
       }
     }
   };

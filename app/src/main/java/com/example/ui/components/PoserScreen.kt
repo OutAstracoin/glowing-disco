@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
+import java.util.Locale
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -434,7 +435,7 @@ fun PoserScreen(
                                 uiState.importedMeshes.values
                                     .sortedWith(
                                         compareByDescending<com.example.engine.ImportedMeshAsset> { it.isBundled }
-                                            .thenBy { it.name.lowercase() }
+                                            .thenBy { it.name.lowercase(Locale.ROOT) }
                                     )
                             }
                             when (uiState.sideMenu) {
@@ -506,7 +507,7 @@ fun PoserScreen(
                                         viewModel.resetBodyShape()
                                         if (isWasmMode && activeMorphChar != null) {
                                             wasmController.setBodyPartMorphValues(
-                                                FloatArray(9) { 0f },
+                                                FloatArray(9),
                                                 activeMorphChar.type.wasmModelId
                                             )
                                         }
