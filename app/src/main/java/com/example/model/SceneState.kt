@@ -62,11 +62,23 @@ data class HandFingerState(
     val spread: Float = 0.15f
 )
 
+enum class BodyPart(val key: String) {
+    CHEST("chest"), BREASTS("breasts"), SHOULDERS("shoulders"), WAIST("waist"),
+    HIPS("hips"), BUTTOCKS("buttocks"), THIGHS("thighs"), UPPER_ARMS("upperArms"), CALVES("calves")
+}
+
 data class BodyMorphs(
     val muscle: Float = 0.0f, // 0..1
     val weight: Float = 0.0f, // 0..1 (fuller/curvier)
-    val skinny: Float = 0.0f  // 0..1 (lean/slender)
-)
+    val skinny: Float = 0.0f, // 0..1 (lean/slender)
+    val parts: Map<BodyPart, Int> = emptyMap()
+) {
+    operator fun get(part: BodyPart): Int = parts[part] ?: 0
+
+    fun withPart(part: BodyPart, percent: Int): BodyMorphs = copy(
+        parts = if (percent == 0) parts - part else parts + (part to percent.coerceIn(-100, 100))
+    )
+}
 
 /**
  * Nine regional body morph channels matching the magicpose-rebuild WebGL2 vertex shader
@@ -237,11 +249,14 @@ data class CharacterEntity(
             ?: PosePresets.bodyShapePresetById(bodyShapePresetId)?.meshStyle
             ?: type.defaultMeshStyle
 
+    val baseProportions: BodyProportions
+        get() = bodyProportionsOverride
+            ?: PosePresets.bodyShapePresetById(bodyShapePresetId)?.proportions
+            ?: type.proportions
+
     val effectiveProportions: BodyProportions
         get() {
-            val base = bodyProportionsOverride
-                ?: PosePresets.bodyShapePresetById(bodyShapePresetId)?.proportions
-                ?: type.proportions
+            val base = baseProportions
             val m = bodyMorphs
             val p = bodyPartMorphs
             val bulkFactor = 1f + m.muscle * 0.26f + m.weight * 0.34f - m.skinny * 0.24f +

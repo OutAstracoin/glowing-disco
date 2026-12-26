@@ -18,7 +18,8 @@ android {
 
     signingConfigs {
         create("debugConfig") {
-            storeFile = file("${rootDir}/debug.keystore")
+            storeFile = rootProject.file("debug.keystore").takeIf { it.isFile }
+                ?: signingConfigs.getByName("debug").storeFile
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
@@ -124,6 +125,11 @@ androidComponents {
 }
 
 dependencies {
+    implementation(libs.lz4)
+    testImplementation(libs.junit)
+    testImplementation(libs.json)
+    testImplementation(libs.coroutines.test)
+
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
