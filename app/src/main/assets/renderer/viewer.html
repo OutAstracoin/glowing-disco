@@ -48,14 +48,22 @@
         4: 'anime_girl',
         5: 'female_new'
       };
-      var lastModelId = 'female_new';
+      var lastModelId = 'man';
       var lastProgress = 0;
 
       var lastProgressTime = 0;
       var lastStage = '';
       window.disableHeavyMorphContacts = true;
 
+      var failed = false;
       function emit(payload) {
+        if (failed) return;
+        if (payload.type === 'error' || payload.type === 'unsupported' || payload.type === 'timeout') {
+          failed = true;
+          window.wasmReady = false;
+          clearInitWatchdog();
+          stopLoaderWorker();
+        }
         try {
           if (window.AndroidBridge && typeof window.AndroidBridge.onEvent === 'function') {
             window.AndroidBridge.onEvent(JSON.stringify(payload));
@@ -64,6 +72,12 @@
           console.error('Bridge emit failed', err);
         }
       }
+
+      function rendererError(reason) {
+        emit({ type: 'error', reason: String(reason && reason.message || reason || 'Mesh renderer stopped.') });
+      }
+      window.addEventListener('error', function (event) { rendererError(event.error || event.message); });
+      window.addEventListener('unhandledrejection', function (event) { rendererError(event.reason); });
 
       function sizeCanvas() {
         var w = Math.max(1, Math.floor(window.innerWidth));
@@ -264,6 +278,7 @@
       }
 
       window.Module = {
+        onAbort: rendererError,
         preRun: [],
         postRun: [],
         locateFile: function (path) {
@@ -321,9 +336,12 @@
           }
         },
         onRuntimeInitialized: function () {
-          clearInitWatchdog();
-          stopLoaderWorker();
+          if (failed) return;
           try {
+            if (typeof window.initWasmFunctions !== 'function') {
+              throw new Error('Mesh viewer controls failed to load. Update Android System WebView and retry.');
+            }
+            window.initWasmFunctions();
             var dims = sizeCanvas();
             Module.ccall('InitContextWebAssembly', 'void', ['number', 'number'], [dims[0], dims[1]]);
             if (typeof window.initBodyMorphShaderBridge === 'function') {
@@ -332,14 +350,21 @@
             if (window.Module && window.Module.ctx && window.Module.ctx !== primaryGl) {
               installFallbackTextureGuard(window.Module.ctx);
             }
-            window.wasmReady = true;
-            window.dispatchEvent(new Event('poser-ready'));
-            emit({
-              type: 'ready',
-              supportsBodyMorphs: typeof window.setBodyPartMorphValues === 'function',
-              morphStatus: typeof window.getBodyMorphTargetStatus === 'function' ? window.getBodyMorphTargetStatus() : 'unlocked',
-              targetModelId: lastModelId,
-              selection: getApi() ? getApi().GetSelectedPart() : 0
+            // The engine creates an unselected mannequin. Wait for its picking
+            // buffer before Android syncs the scene, or AddModel creates a duplicate.
+            requestAnimationFrame(function () {
+              if (failed) return;
+              selectInitialCharacter();
+              clearInitWatchdog();
+              window.wasmReady = true;
+              window.dispatchEvent(new Event('poser-ready'));
+              emit({
+                type: 'ready',
+                supportsBodyMorphs: typeof window.setBodyPartMorphValues === 'function',
+                morphStatus: window.getBodyMorphTargetStatus(),
+                targetModelId: lastModelId,
+                selection: window.wasm.GetSelectedPart()
+              });
             });
           } catch (err) {
             emit({ type: 'error', reason: String(err && err.message ? err.message : err) });
@@ -574,6 +599,20 @@
         gl.__fallbackTexGuardInstalled = true;
       }
 
+      function selectInitialCharacter() {
+        // This WASM build only exposes selection through its canvas input.
+        // Pick the torso in the fixed startup view, before changing the FOV.
+        var rect = canvasElement.getBoundingClientRect();
+        var offsets = [0.40, 0.41, 0.39];
+        for (var i = 0; i < offsets.length && window.wasm.GetSelectedPart() !== 5; i++) {
+          var point = { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height * offsets[i], bubbles: true };
+          ['mousemove', 'mousedown', 'mouseup'].forEach(function (type) {
+            canvasElement.dispatchEvent(new MouseEvent(type, point));
+          });
+        }
+        if (window.wasm.GetSelectedPart() !== 5) throw new Error('Could not select the initial mesh.');
+      }
+
       function runModelOp(label, op) {
         emit({ type: 'modelLoading', busy: true, label: label || '' });
         try {
@@ -645,7 +684,8 @@
           return callApi('SetHairMaterialColor', [Number(r) || 0, Number(g) || 0, Number(b) || 0]);
         },
         setGrid: function (on) {
-          return callApi('SetGridLines', [on ? 1 : 0]);
+          // The WASM setter takes a hide flag, while GetGridLines returns visibility.
+          return callApi('SetGridLines', [on ? 0 : 1]);
         },
         setSky: function (on) {
           return callApi('SetSky', [on ? 1 : 0]);
@@ -750,16 +790,15 @@
         syncInitialCharacter: function (modelId, hairId, bodyColor, hairColor, morphValues, settings) {
           if (!getApi()) return false;
           if (settings) {
-            callApi('SetGridLines', [settings.grid ? 1 : 0]);
-            callApi('SetSky', [settings.sky ? 1 : 0]);
-            callApi('SetUnderwear', [settings.sportswear ? 1 : 0]);
-            callApi('SetBrightness', [Math.max(0, Math.min(1, Number(settings.brightness) || 0.9))]);
-            callApi('SetGIStrength', [Math.max(0, Math.min(1, Number(settings.giStrength) || 0.5))]);
-            callApi('SetPerspective', [Math.max(30, Math.min(90, Number(settings.fov) || 42))]);
+            this.setGrid(settings.grid);
+            this.setSky(settings.sky);
+            this.setUnderwear(settings.sportswear);
+            this.setBrightness(settings.brightness ?? 0.9);
+            this.setGiStrength(settings.giStrength ?? 0.5);
+            this.setFov(settings.fov ?? 42);
           }
-          var sel = getApi().GetSelectedPart();
-          if (sel !== 5 && modelId) {
-            this.addModel(modelId, false);
+          if (modelId && modelId !== lastModelId) {
+            this.changeModel(modelId);
           } else if (modelId) {
             this.lockBodyMorphToSelected(modelId);
           }
@@ -780,19 +819,20 @@
         }
       };
 
-      function injectIndexScript() {
-        if (indexScriptInjected) return;
+      function mountArchive(buffer) {
+        if (failed || indexScriptInjected) return;
+        stopLoaderWorker();
+        if (!buffer || buffer.byteLength !== EXPECTED_DATA_BYTES) {
+          rendererError('Mesh archive is incomplete or incompatible with this renderer.');
+          return;
+        }
+        preloadedIndexData = buffer;
         indexScriptInjected = true;
         armInitWatchdog('WebAssembly runtime failed to start in time.');
         reportProgress(0.80, 'Mounting mesh assets…', 'mounting', 0, 0);
         var script = document.createElement('script');
         script.src = '/renderer/index.js';
         script.async = true;
-        script.onload = function () {
-          if (typeof window.initWasmFunctions === 'function') {
-            window.initWasmFunctions();
-          }
-        };
         script.onerror = function () {
           clearInitWatchdog();
           stopLoaderWorker();
@@ -801,10 +841,48 @@
         document.body.appendChild(script);
       }
 
+      function archiveProgress(loaded) {
+        armInitWatchdog('Mesh archive download stalled.');
+        reportProgress(
+          0.06 + 0.72 * Math.min(1, loaded / EXPECTED_DATA_BYTES),
+          formatMb(loaded) + ' / ' + formatMb(EXPECTED_DATA_BYTES) + ' MB',
+          'streaming', loaded, EXPECTED_DATA_BYTES
+        );
+      }
+
+      // Some WebViews cannot start a dedicated worker. Validate the same
+      // archive before Emscripten mounts it on either path.
+      function loadDirect() {
+        stopLoaderWorker();
+        if (failed || indexScriptInjected) return;
+        archiveProgress(0);
+        var request = new XMLHttpRequest();
+        request.open('GET', '/renderer/index.data');
+        request.responseType = 'arraybuffer';
+        request.onprogress = function (event) {
+          if (event.loaded > EXPECTED_DATA_BYTES) {
+            request.abort();
+            rendererError('Mesh archive exceeds the expected size.');
+            return;
+          }
+          archiveProgress(event.loaded);
+        };
+        request.onerror = function () { rendererError('Failed to read the mesh archive.'); };
+        request.onload = function () {
+          if (request.status !== 200) {
+            rendererError('Mesh archive request failed (HTTP ' + request.status + ').');
+            return;
+          }
+          mountArchive(request.response);
+        };
+        request.send();
+      }
+
       function startWorkerPreload() {
+        if (failed) return;
         window.addEventListener('beforeunload', stopLoaderWorker);
         if (typeof Worker !== 'function') {
-          injectIndexScript();
+          loadDirect();
           return;
         }
         try {
@@ -812,37 +890,22 @@
           armInitWatchdog('Mesh loader worker timed out.');
           loaderWorker = new Worker('/renderer/mesh_loader_worker.js');
           loaderWorker.onmessage = function (event) {
-            var msg = event && event.data ? event.data : {};
+            var msg = event.data || {};
             if (msg.type === 'progress') {
-              armInitWatchdog('Mesh archive download stalled.');
-              var ratio = Number(msg.value) || 0;
-              var loaded = Number(msg.loaded) || 0;
-              var total = Number(msg.total) || EXPECTED_DATA_BYTES;
-              reportProgress(
-                0.06 + 0.72 * Math.max(0, Math.min(1, ratio)),
-                formatMb(loaded) + ' / ' + formatMb(total) + ' MB',
-                'streaming',
-                loaded,
-                total
-              );
-            } else if (msg.type === 'complete' && msg.buffer) {
-              preloadedIndexData = msg.buffer;
-              stopLoaderWorker();
-              injectIndexScript();
+              archiveProgress(msg.loaded || 0);
+            } else if (msg.type === 'complete') {
+              mountArchive(msg.buffer);
             } else if (msg.type === 'error') {
-              stopLoaderWorker();
-              if (msg.code === 'size_limit') {
-                clearInitWatchdog();
-                emit({ type: 'error', reason: msg.message || 'Mesh archive exceeds 250 MB limit.' });
+              if (msg.code === 'unsupported' || msg.code === 'network') {
+                loadDirect();
               } else {
-                // Fallback to direct Emscripten XHR loading once if worker stream fails
-                injectIndexScript();
+                emit({ type: msg.code === 'timeout' ? 'timeout' : 'error', reason: msg.message });
               }
             }
           };
-          loaderWorker.onerror = function () {
-            stopLoaderWorker();
-            injectIndexScript();
+          loaderWorker.onerror = function (event) {
+            event.preventDefault();
+            loadDirect();
           };
           loaderWorker.postMessage({
             type: 'load',
@@ -850,8 +913,7 @@
             expectedSize: EXPECTED_DATA_BYTES
           });
         } catch (_) {
-          stopLoaderWorker();
-          injectIndexScript();
+          loadDirect();
         }
       }
 

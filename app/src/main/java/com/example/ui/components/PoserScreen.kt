@@ -151,6 +151,9 @@ fun PoserScreen(
                             giStrength = uiState.light.giStrength,
                             fov = uiState.camera.fovDeg
                         )
+                    } else {
+                        // The renderer starts with its own selected mannequin.
+                        wasmController.remove()
                     }
                 },
                 onFallbackToNative = { viewModel.setRendererMode(RendererMode.NATIVE_GLES) },

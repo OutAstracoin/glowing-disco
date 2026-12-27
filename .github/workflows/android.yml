@@ -57,6 +57,9 @@ jobs:
       - name: Build Android application
         run: ./gradlew build
 
+      - name: Verify packaged Mesh View assets
+        run: python3 scripts/check_mesh_viewer.py app/build/outputs/apk/{debug,release}/*.apk
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7.0.2
         with:

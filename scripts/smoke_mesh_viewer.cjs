@@ -1,0 +1,92 @@
+// Run with Node and Playwright Chromium. Only the Android event sink is replaced.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const { chromium } = require('playwright');
+
+const root = path.join(__dirname, '../app/src/main/assets/renderer');
+const mime = { html: 'text/html', js: 'application/javascript', wasm: 'application/wasm', data: 'application/octet-stream' };
+
+async function check(browser, direct) {
+  let truncate = true;
+  const server = http.createServer((req, res) => {
+    const name = path.basename(req.url);
+    const file = path.join(root, name);
+    if (!req.url.startsWith('/renderer/') || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', mime[path.extname(name).slice(1)]);
+    res.setHeader('Cache-Control', 'no-store');
+    if (truncate && name === 'index.data') res.end('incomplete');
+    else fs.createReadStream(file).pipe(res);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const page = await browser.newPage({ viewport: direct ? { width: 600, height: 320 } : { width: 360, height: 600 } });
+  page.setDefaultTimeout(90000);
+  try {
+    await page.addInitScript(disableWorker => {
+      if (disableWorker) window.Worker = undefined;
+      window.events = [];
+      window.AndroidBridge = { onEvent: raw => window.events.push(JSON.parse(raw)) };
+    }, direct);
+    const url = 'http://127.0.0.1:' + server.address().port + '/renderer/viewer.html';
+    const waitFor = async type => {
+      const result = await page.waitForFunction(expected =>
+        window.events.find(e => [expected, 'unsupported', 'timeout', 'error'].includes(e.type)), type);
+      const event = await result.jsonValue();
+      assert.equal(event.type, type, JSON.stringify(event));
+      return event;
+    };
+    await page.goto(url);
+    assert.match((await waitFor('error')).reason, /incomplete/);
+    truncate = false;
+    await page.reload();
+    const ready = await waitFor('ready');
+    assert.equal(ready.selection, 5);
+    assert.equal(ready.supportsBodyMorphs, true);
+    const model = direct ? 'man' : 'female_new';
+    const settings = await page.evaluate(id => {
+      const bridge = window.MagicPoserBridge;
+      bridge.syncInitialCharacter(id, 'naked', null, null, [0.25],
+        { grid: true, sky: true, sportswear: true, brightness: 0, giStrength: 0 });
+      const state = [wasm.GetGridLines(), wasm.GetBrightness(), wasm.GetGIStrength()];
+      bridge.setGrid(false);
+      bridge.setBrightness(0.7);
+      bridge.setGiStrength(0.4);
+      return [...state, wasm.GetGridLines(), window.getBodyPartMorphValues()[0]];
+    }, model);
+    assert.deepEqual(settings, [1, 0, 0, 0, 0.25]);
+    assert.equal((await waitFor('morphLocked')).modelId, model);
+    const glError = await page.evaluate(() => {
+      const gl = document.querySelector('canvas').getContext('webgl2');
+      const code = gl.getError();
+      gl.getExtension('WEBGL_lose_context').loseContext();
+      return code;
+    });
+    assert.equal(glError, 0);
+    assert.match((await waitFor('error')).reason, /context lost/);
+    assert.equal(await page.evaluate(() => window.MagicPoserBridge.ready()), false);
+    console.log('Mesh View passed with ' + (direct ? 'direct loading' : 'worker loading'));
+  } finally {
+    await page.close();
+    server.close();
+  }
+}
+
+(async () => {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_PATH,
+    args: ['--enable-unsafe-swiftshader']
+  });
+  try {
+    await check(browser, false);
+    await check(browser, true);
+  } finally {
+    await browser.close();
+  }
+})().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

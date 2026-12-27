@@ -2,10 +2,11 @@ package com.example.engine
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
-import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.JavascriptInterface
-import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -39,10 +40,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -117,9 +116,13 @@ class WasmRendererController {
 
     internal fun attach(view: WebView) {
         webView = view
+        isReady = false
     }
 
-    internal fun detach() {
+    internal fun isAttached(view: WebView) = webView === view
+
+    internal fun detach(view: WebView) {
+        if (!isAttached(view)) return
         webView = null
         isReady = false
     }
@@ -132,7 +135,7 @@ class WasmRendererController {
         val view = webView ?: return
         if (!isReady) return
         view.post {
-            view.evaluateJavascript(script, null)
+            if (isAttached(view) && isReady) view.evaluateJavascript(script, null)
         }
     }
 
@@ -338,6 +341,12 @@ private class WasmAssetWebViewClient(
     private val onLoadError: (String) -> Unit
 ) : WebViewClient() {
 
+    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+        // The error state removes this WebView. Retry always creates a fresh one.
+        onLoadError("Mesh viewer process stopped. Retry or switch to Native 3D.")
+        return true
+    }
+
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         val uri = request.url
         return !(uri.scheme == "https" && uri.host == RENDERER_ORIGIN_HOST && uri.path?.startsWith("/renderer/") == true)
@@ -367,11 +376,7 @@ private class WasmAssetWebViewClient(
         return try {
             val assetSize = runCatching {
                 context.assets.openFd("renderer/$fileName").use { it.length }
-            }.getOrNull()?.takeIf { it > 0L } ?: when (fileName) {
-                "index.data" -> 49_668_542L
-                "index.wasm" -> 1_019_592L
-                else -> -1L
-            }
+            }.getOrNull() ?: -1L
             if (assetSize > MAX_RENDERER_ASSET_BYTES) {
                 onLoadError("Renderer asset exceeds 250 MB limit: $fileName")
                 return emptyResponse(413, "Payload Too Large")
@@ -413,15 +418,12 @@ fun WasmMeshRendererView(
 ) {
     var localState by remember { mutableStateOf(WasmRendererState()) }
     var progress by remember { mutableFloatStateOf(0.02f) }
-    var reloadNonce by remember { mutableIntStateOf(0) }
     var initStartMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     var lastEventMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     var pingSeq by remember { mutableIntStateOf(0) }
     var lastPongSeq by remember { mutableIntStateOf(0) }
     val currentOnStateChanged by rememberUpdatedState(onStateChanged)
     val currentOnReady by rememberUpdatedState(onReady)
-
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     fun updateState(transform: (WasmRendererState) -> WasmRendererState) {
         val next = transform(localState)
@@ -430,16 +432,6 @@ fun WasmMeshRendererView(
     }
 
     fun triggerRetry() {
-        controller.detach()
-        webViewRef?.apply {
-            stopLoading()
-            onPause()
-            removeJavascriptInterface("AndroidBridge")
-            webChromeClient = null
-            webViewClient = WebViewClient()
-            destroy()
-        }
-        webViewRef = null
         val now = SystemClock.elapsedRealtime()
         initStartMs = now
         lastEventMs = now
@@ -447,18 +439,10 @@ fun WasmMeshRendererView(
         pingSeq = 0
         lastPongSeq = 0
         updateState { WasmRendererState() }
-        reloadNonce++
-    }
-
-    fun haltWebView() {
-        webViewRef?.apply {
-            stopLoading()
-            onPause()
-        }
     }
 
     // Independent Kotlin-side watchdog timer for frozen JS/WebGL init
-    LaunchedEffect(reloadNonce, localState.ready, localState.error) {
+    LaunchedEffect(localState.ready, localState.error) {
         if (localState.ready || localState.error != null) return@LaunchedEffect
         while (!localState.ready && localState.error == null) {
             delay(1000L)
@@ -467,7 +451,6 @@ fun WasmMeshRendererView(
             val totalElapsed = now - initStartMs
             if (stalledFor >= INIT_STALL_TIMEOUT_MS || totalElapsed >= INIT_TOTAL_TIMEOUT_MS) {
                 controller.markReady(false)
-                haltWebView()
                 updateState {
                     it.copy(
                         ready = false,
@@ -492,7 +475,6 @@ fun WasmMeshRendererView(
         delay(MODEL_HEARTBEAT_TIMEOUT_MS)
         if (localState.isModelLoading && lastPongSeq < expectedSeq && localState.error == null) {
             controller.markReady(false)
-            haltWebView()
             updateState {
                 it.copy(
                     ready = false,
@@ -501,21 +483,6 @@ fun WasmMeshRendererView(
                     error = strings.meshLoading.wasmLoadTimeout
                 )
             }
-        }
-    }
-
-    DisposableEffect(reloadNonce) {
-        onDispose {
-            controller.detach()
-            webViewRef?.apply {
-                stopLoading()
-                onPause()
-                removeJavascriptInterface("AndroidBridge")
-                webChromeClient = null
-                webViewClient = WebViewClient()
-                destroy()
-            }
-            webViewRef = null
         }
     }
 
@@ -528,14 +495,13 @@ fun WasmMeshRendererView(
     val isIndeterminateStage = localState.stage == "mounting" || localState.stage == "initializing"
 
     Box(modifier = modifier.fillMaxSize()) {
-        key(reloadNonce) {
+        if (localState.error == null) {
             AndroidView(
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("wasm_mesh_renderer_view"),
                 factory = { ctx ->
                     WebView(ctx).apply {
-                        webViewRef = this
                         controller.attach(this)
                         setBackgroundColor(RENDERER_BG_COLOR)
                         setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
@@ -551,13 +517,13 @@ fun WasmMeshRendererView(
                             loadWithOverviewMode = true
                             useWideViewPort = true
                         }
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean = true
-                        }
+                        val rendererView = this
+                        val mainHandler = Handler(Looper.getMainLooper())
                         webViewClient = WasmAssetWebViewClient(
                             context = ctx,
                             onLoadError = { message ->
-                                post {
+                                mainHandler.post {
+                                    if (!controller.isAttached(rendererView) || localState.error != null) return@post
                                     controller.markReady(false)
                                     updateState {
                                         it.copy(ready = false, isModelLoading = false, error = message)
@@ -568,7 +534,8 @@ fun WasmMeshRendererView(
                         addJavascriptInterface(object {
                             @JavascriptInterface
                             fun onEvent(rawJson: String) {
-                                post {
+                                mainHandler.post {
+                                    if (!controller.isAttached(rendererView) || localState.error != null) return@post
                                     runCatching {
                                         val obj = JSONObject(rawJson)
                                         lastEventMs = SystemClock.elapsedRealtime()
@@ -653,7 +620,6 @@ fun WasmMeshRendererView(
                                             }
                                             "timeout" -> {
                                                 controller.markReady(false)
-                                                haltWebView()
                                                 updateState {
                                                     it.copy(
                                                         ready = false,
@@ -681,6 +647,10 @@ fun WasmMeshRendererView(
                         }, "AndroidBridge")
                         loadUrl(RENDERER_VIEWER_URL)
                     }
+                },
+                onRelease = { view ->
+                    controller.detach(view)
+                    view.destroy()
                 }
             )
         }
