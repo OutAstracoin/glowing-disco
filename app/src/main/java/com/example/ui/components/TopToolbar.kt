@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import java.util.Locale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -276,7 +277,7 @@ fun TopToolbar(
                     presets.forEach { (preset, label) ->
                         DropdownMenuItem(
                             text = { Text(label, color = TextPrimary) },
-                            modifier = Modifier.testTag("menu_view_${preset.name.lowercase()}"),
+                            modifier = Modifier.testTag("menu_view_${preset.name.lowercase(Locale.ROOT)}"),
                             onClick = { onSelectCameraPreset(preset); viewExpanded = false }
                         )
                     }

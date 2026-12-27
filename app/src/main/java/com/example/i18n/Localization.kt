@@ -19,6 +19,28 @@ enum class AppLanguage(val code: String, val displayName: String) {
     JA("ja", "日本語")
 }
 
+data class MeshLoadingStrings(
+    val wasmLoadingWorker: String,
+    val wasmLoadingAssets: String,
+    val wasmInitializingGl: String,
+    val wasmLoadingModel: String,
+    val wasmLoadTimeout: String,
+    val retryMeshView: String
+)
+
+data class JointControlStrings(
+    val lockJoint: String,
+    val unlockJoint: String,
+    val jointLocked: String,
+    val unlockAllJoints: String,
+    val axisLocksLabel: String,
+    val customLimitsTitle: String,
+    val customLimitBadge: String,
+    val resetLimit: String,
+    val resetAllLimits: String,
+    val minMaxLabel: String
+)
+
 data class StudioStrings(
     val add: String,
     val preview: String,
@@ -251,7 +273,9 @@ data class StudioStrings(
     val morphUnlocked: String,
     val morphLockSelected: String,
     val resetBodyParts: String,
-    val morphUnavailable: String
+    val morphUnavailable: String,
+    val meshLoading: MeshLoadingStrings,
+    val jointControls: JointControlStrings
 )
 
 object Localization {
@@ -432,7 +456,7 @@ object Localization {
         importedLibrary = "Imported Models",
         noImportedModels = "Drop files onto the viewport or a pose JSON onto the pose library.",
         addToStage = "Place",
-        supportedFormatsHint = "Select one model with its companions or one model per ZIP. Keep relative paths. Up to 48 MB.",
+        supportedFormatsHint = "Standalone GLB or FBX up to 250 MB. Other selections and expanded ZIPs up to 48 MB. Include companion files and keep one model per ZIP.",
         verticesShort = "verts",
         trisShort = "tris",
         skeletonDrag = "skeleton",
@@ -502,7 +526,27 @@ object Localization {
         morphUnlocked = "Unlocked",
         morphLockSelected = "Lock target",
         resetBodyParts = "Reset body parts",
-        morphUnavailable = "Body morphs are unavailable in this renderer build."
+        morphUnavailable = "Body morphs are unavailable in this renderer build.",
+        meshLoading = MeshLoadingStrings(
+            wasmLoadingWorker = "Starting mesh loader worker...",
+            wasmLoadingAssets = "Streaming mesh assets...",
+            wasmInitializingGl = "Initializing WebGL2 renderer...",
+            wasmLoadingModel = "Loading complex model...",
+            wasmLoadTimeout = "Mesh View took too long to respond on this model. Retry or switch to Native 3D.",
+            retryMeshView = "Retry Mesh View"
+        ),
+        jointControls = JointControlStrings(
+            lockJoint = "Lock Joint",
+            unlockJoint = "Unlock Joint",
+            jointLocked = "Locked",
+            unlockAllJoints = "Unlock All",
+            axisLocksLabel = "Axis Lock",
+            customLimitsTitle = "Rotation Limits",
+            customLimitBadge = "Custom",
+            resetLimit = "Reset Limit",
+            resetAllLimits = "Reset All Limits",
+            minMaxLabel = "Min / Max"
+        )
     )
 
     private val zh = StudioStrings(
@@ -682,7 +726,7 @@ object Localization {
         importedLibrary = "已导入模型",
         noImportedModels = "将文件拖到视口，或将姿势 JSON 拖到姿势库。",
         addToStage = "放置",
-        supportedFormatsHint = "请选择一个模型及配套文件，或每个 ZIP 一个模型。保留相对路径，最多 48 MB。",
+        supportedFormatsHint = "单个 GLB 或 FBX 最大 250 MB。其他选择及 ZIP 解压后上限 48 MB。请包含配套文件，每个 ZIP 一个模型。",
         verticesShort = "顶点",
         trisShort = "三角面",
         skeletonDrag = "骨骼拖拽",
@@ -752,7 +796,27 @@ object Localization {
         morphUnlocked = "未锁定",
         morphLockSelected = "锁定目标",
         resetBodyParts = "重置部位尺寸",
-        morphUnavailable = "当前渲染器不支持身体形态调整。"
+        morphUnavailable = "当前渲染器不支持身体形态调整。",
+        meshLoading = MeshLoadingStrings(
+            wasmLoadingWorker = "正在启动网格加载线程...",
+            wasmLoadingAssets = "正在流式加载网格资源...",
+            wasmInitializingGl = "正在初始化 WebGL2 渲染器...",
+            wasmLoadingModel = "正在加载复杂模型...",
+            wasmLoadTimeout = "网格视图响应超时，请重试或切换回原生 3D 渲染器。",
+            retryMeshView = "重试网格视图"
+        ),
+        jointControls = JointControlStrings(
+            lockJoint = "锁定关节",
+            unlockJoint = "解锁关节",
+            jointLocked = "已锁定",
+            unlockAllJoints = "全部解锁",
+            axisLocksLabel = "轴向锁定",
+            customLimitsTitle = "旋转限位范围",
+            customLimitBadge = "自定义",
+            resetLimit = "重置限位",
+            resetAllLimits = "重置全部限位",
+            minMaxLabel = "最小 / 最大"
+        )
     )
 
     private val ja = StudioStrings(
@@ -932,7 +996,7 @@ object Localization {
         importedLibrary = "読み込み済みモデル",
         noImportedModels = "ファイルを画面に、ポーズ JSON をポーズ一覧にドロップします。",
         addToStage = "配置",
-        supportedFormatsHint = "モデルと関連ファイルをまとめて選択。ZIP は相対パスを保ち、1 ファイルに 1 モデル。上限 48 MB。",
+        supportedFormatsHint = "単独の GLB・FBX は 250 MB まで。その他と ZIP 展開後は 48 MB まで。関連ファイルも選択し、ZIP ごとに 1 モデルを入れてください。",
         verticesShort = "頂点",
         trisShort = "面",
         skeletonDrag = "ボーン",
@@ -1002,7 +1066,27 @@ object Localization {
         morphUnlocked = "未ロック",
         morphLockSelected = "対象をロック",
         resetBodyParts = "部位サイズをリセット",
-        morphUnavailable = "このレンダラーでは体型モーフを利用できません。"
+        morphUnavailable = "このレンダラーでは体型モーフを利用できません。",
+        meshLoading = MeshLoadingStrings(
+            wasmLoadingWorker = "メッシュ読込ワーカーを起動中...",
+            wasmLoadingAssets = "メッシュアセットを読込中...",
+            wasmInitializingGl = "WebGL2 レンダラーを初期化中...",
+            wasmLoadingModel = "複雑なモデルを読込中...",
+            wasmLoadTimeout = "メッシュビューの応答がタイムアウトしました。再試行またはネイティブ 3D に切り替えてください。",
+            retryMeshView = "メッシュビューを再試行"
+        ),
+        jointControls = JointControlStrings(
+            lockJoint = "関節をロック",
+            unlockJoint = "ロック解除",
+            jointLocked = "ロック中",
+            unlockAllJoints = "すべて解除",
+            axisLocksLabel = "軸ロック",
+            customLimitsTitle = "回転リミット",
+            customLimitBadge = "カスタム",
+            resetLimit = "制限をリセット",
+            resetAllLimits = "すべてリセット",
+            minMaxLabel = "最小 / 最大"
+        )
     )
 
     fun forLanguage(lang: AppLanguage): StudioStrings = when (lang) {

@@ -50,6 +50,10 @@ internal class ImportBundle private constructor(
 
     companion object {
         const val LIMIT = 48 * 1024 * 1024
+        fun selectionLimit(singleName: String?): Int =
+            if (singleName?.substringAfterLast('.', "")?.lowercase() in setOf("glb", "fbx"))
+                ModelLoader.MAX_IMPORT_BYTES.toInt() else LIMIT
+
         private val formats = ModelFormat.entries.map { it.extension }.toSet()
 
         private fun normalize(raw: String): String {
@@ -104,7 +108,7 @@ internal class ImportBundle private constructor(
         }
 
         fun selection(all: List<Pair<String, ByteArray>>): List<ImportBundle> {
-            require(all.isNotEmpty() && all.size <= 512 && all.sumOf { it.second.size.toLong() } <= LIMIT)
+            require(all.isNotEmpty() && all.size <= 512 && all.sumOf { it.second.size.toLong() } <= selectionLimit(all.singleOrNull()?.first))
             val (archives, loose) = all.partition { it.first.endsWith(".zip", true) }
             val result = mutableListOf<ImportBundle>()
             var expanded = loose.sumOf { it.second.size.toLong() }

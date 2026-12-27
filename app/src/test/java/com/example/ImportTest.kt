@@ -41,6 +41,15 @@ class ImportTest {
     private val mtl = "newmtl red\nKd 1 0 0\nmap_Kd ../tex/red.png".toByteArray()
     private val png = byteArrayOf(1, 2, 3)
 
+    @Test fun largerLimitOnlyAppliesToStandaloneGlbAndFbx() {
+        for (name in listOf("figure.GLB", "mesh.fbx")) {
+            assertEquals(250 * 1024 * 1024, ImportBundle.selectionLimit(name))
+        }
+        for (name in listOf(null, "models.zip", "mesh.gltf", "pose.json")) {
+            assertEquals(48 * 1024 * 1024, ImportBundle.selectionLimit(name))
+        }
+    }
+
     @Test fun zippedObjResolvesMtlRelativeToModelAndTexturesRelativeToMtl() {
         val bytes = zip("scene/a.obj" to obj, "scene/mats/stone.mtl" to mtl, "scene/tex/red.png" to png)
         val asset = ModelLoader.parseBytes(bytes, "a.zip")

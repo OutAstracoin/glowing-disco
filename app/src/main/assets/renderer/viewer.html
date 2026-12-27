@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data:; connect-src 'self' blob: data:; img-src 'self' blob: data:; media-src 'self' blob: data:;" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data:; worker-src 'self'; connect-src 'self' blob: data:; img-src 'self' blob: data:; media-src 'self' blob: data:;" />
   <title>Magic Poser Mesh Renderer</title>
   <style>
     html, body {
@@ -51,6 +51,10 @@
       var lastModelId = 'female_new';
       var lastProgress = 0;
 
+      var lastProgressTime = 0;
+      var lastStage = '';
+      window.disableHeavyMorphContacts = true;
+
       function emit(payload) {
         try {
           if (window.AndroidBridge && typeof window.AndroidBridge.onEvent === 'function') {
@@ -64,39 +68,24 @@
       function sizeCanvas() {
         var w = Math.max(1, Math.floor(window.innerWidth));
         var h = Math.max(1, Math.floor(window.innerHeight));
-        canvasElement.width = w;
-        canvasElement.height = h;
-        if (window.wasmReady && window.wasm && typeof window.wasm.Resize === 'function') {
-          try { window.wasm.Resize(w, h); } catch (_) {}
+        if (canvasElement.width !== w || canvasElement.height !== h) {
+          canvasElement.width = w;
+          canvasElement.height = h;
+          if (window.wasmReady && window.wasm && typeof window.wasm.Resize === 'function') {
+            try { window.wasm.Resize(w, h); } catch (_) {}
+          }
         }
         return [w, h];
       }
 
       sizeCanvas();
 
-      // Create and guard a single WebGL2 context directly on #canvas (no throwaway probe context)
-      // so Emscripten reuses it with optimal attributes and zero unguarded initial draw calls.
-      var wasmOk = false;
-      var primaryGl = null;
-      var origGetContext = canvasElement.getContext.bind(canvasElement);
-      var preferredGlAttrs = {
-        alpha: false,
-        antialias: false,
-        depth: true,
-        stencil: true,
-        preserveDrawingBuffer: false,
-        powerPreference: 'high-performance'
-      };
-      try {
-        wasmOk = typeof WebAssembly === 'object' && typeof WebAssembly.instantiate === 'function';
-        if (wasmOk) {
-          primaryGl = origGetContext('webgl2', preferredGlAttrs);
-        }
-      } catch (_) {
-        primaryGl = null;
-      }
-
-      if (!wasmOk || !primaryGl) {
+      // Feature-check WebAssembly and WebGL2 without allocating a throwaway probe context.
+      // Create and guard the single WebGL2 context lazily on Emscripten's first request
+      // so it matches layout timing and requested attributes with zero duplicate contexts.
+      var wasmOk = typeof WebAssembly === 'object' && typeof WebAssembly.instantiate === 'function';
+      var webgl2CtorOk = typeof WebGL2RenderingContext === 'function';
+      if (!wasmOk || !webgl2CtorOk) {
         emit({
           type: 'unsupported',
           reason: !wasmOk ? 'WebAssembly is not available in WebView.' : 'WebGL 2 is not available on this device.'
@@ -104,10 +93,30 @@
         return;
       }
 
-      installFallbackTextureGuard(primaryGl);
-
+      var primaryGl = null;
+      var origGetContext = canvasElement.getContext.bind(canvasElement);
       canvasElement.getContext = function (type, attrs) {
         if (type === 'webgl2') {
+          if (!primaryGl) {
+            var mergedAttrs = Object.assign({
+              depth: true,
+              stencil: false,
+              powerPreference: 'high-performance'
+            }, attrs || {}, {
+              alpha: false,
+              antialias: false,
+              preserveDrawingBuffer: false
+            });
+            primaryGl = origGetContext('webgl2', mergedAttrs);
+            if (!primaryGl) {
+              emit({
+                type: 'unsupported',
+                reason: 'WebGL 2 context could not be created on this device.'
+              });
+              return null;
+            }
+            installFallbackTextureGuard(primaryGl);
+          }
           return primaryGl;
         }
         var ctx = origGetContext(type, attrs);
@@ -196,10 +205,62 @@
         new ResizeObserver(sizeCanvas).observe(document.documentElement);
       }
 
-      function reportProgress(p, msg) {
+      var EXPECTED_DATA_BYTES = 49668542;
+      var INIT_STALL_TIMEOUT_MS = 25000;
+      var loaderWorker = null;
+      var indexScriptInjected = false;
+      var initWatchdogTimer = null;
+      var preloadedIndexData = null;
+
+      function clearInitWatchdog() {
+        if (initWatchdogTimer !== null) {
+          clearTimeout(initWatchdogTimer);
+          initWatchdogTimer = null;
+        }
+      }
+
+      function armInitWatchdog(reason) {
+        clearInitWatchdog();
+        initWatchdogTimer = setTimeout(function () {
+          if (window.wasmReady) return;
+          stopLoaderWorker();
+          emit({
+            type: 'timeout',
+            reason: reason || 'WebAssembly renderer initialization timed out.'
+          });
+        }, INIT_STALL_TIMEOUT_MS);
+      }
+
+      function stopLoaderWorker() {
+        if (loaderWorker) {
+          try { loaderWorker.postMessage({ type: 'abort' }); } catch (_) {}
+          try { loaderWorker.terminate(); } catch (_) {}
+          loaderWorker = null;
+        }
+      }
+
+      function formatMb(bytes) {
+        return (Math.max(0, Number(bytes) || 0) / (1024 * 1024)).toFixed(1);
+      }
+
+      function reportProgress(p, msg, stage, loadedBytes, totalBytes) {
         var clamped = Math.max(lastProgress, Math.min(0.98, p));
+        var now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        var stageChanged = Boolean(stage && stage !== lastStage);
+        var force = clamped >= 0.90 || lastProgress === 0 || stageChanged;
+        if (!force && (clamped - lastProgress < 0.015 || now - lastProgressTime < 65)) {
+          return;
+        }
         lastProgress = clamped;
-        emit({ type: 'progress', value: clamped, message: msg || '' });
+        lastProgressTime = now;
+        if (stage) lastStage = stage;
+        var payload = { type: 'progress', value: clamped, message: msg || '' };
+        if (stage) payload.stage = stage;
+        if (totalBytes > 0) {
+          payload.loadedBytes = loadedBytes || 0;
+          payload.totalBytes = totalBytes;
+        }
+        emit(payload);
       }
 
       window.Module = {
@@ -207,6 +268,14 @@
         postRun: [],
         locateFile: function (path) {
           return '/renderer/' + String(path).split('/').pop();
+        },
+        getPreloadedPackage: function (remotePackageName) {
+          if (String(remotePackageName || '').indexOf('index.data') !== -1 && preloadedIndexData) {
+            var buf = preloadedIndexData;
+            preloadedIndexData = null;
+            return buf;
+          }
+          return null;
         },
         print: function () {},
         printErr: function (message) {
@@ -219,24 +288,41 @@
           if (match) {
             var loaded = Number(match[1]);
             var total = Math.max(1, Number(match[2]));
-            reportProgress(0.05 + 0.78 * (loaded / total), message);
+            armInitWatchdog('Mesh archive download stalled.');
+            reportProgress(
+              0.08 + 0.68 * (loaded / total),
+              formatMb(loaded) + ' / ' + formatMb(total) + ' MB',
+              'streaming',
+              loaded,
+              total
+            );
           } else if (/init/i.test(message)) {
-            reportProgress(0.90, message);
+            armInitWatchdog('WebGL2 shader initialization timed out.');
+            reportProgress(0.90, message, 'initializing', 0, 0);
           } else if (/download|load/i.test(message)) {
-            reportProgress(Math.max(lastProgress, 0.08), message);
+            reportProgress(Math.max(lastProgress, 0.10), message, 'streaming', 0, 0);
           }
         },
         totalDependencies: 0,
         monitorRunDependencies: function (remaining) {
           this.totalDependencies = Math.max(this.totalDependencies, remaining);
           if (remaining === 0) {
-            reportProgress(0.92, 'Initializing WebGL2 renderer…');
+            armInitWatchdog('WebGL2 renderer startup timed out.');
+            reportProgress(0.93, 'Initializing WebGL2 renderer…', 'initializing', 0, 0);
           } else {
             var completed = this.totalDependencies - remaining;
-            reportProgress(0.75 + 0.16 * (completed / Math.max(1, this.totalDependencies)), 'Preparing assets…');
+            reportProgress(
+              0.78 + 0.14 * (completed / Math.max(1, this.totalDependencies)),
+              'Mounting mesh assets…',
+              'mounting',
+              0,
+              0
+            );
           }
         },
         onRuntimeInitialized: function () {
+          clearInitWatchdog();
+          stopLoaderWorker();
           try {
             var dims = sizeCanvas();
             Module.ccall('InitContextWebAssembly', 'void', ['number', 'number'], [dims[0], dims[1]]);
@@ -399,12 +485,13 @@
           return origUniform1i(location, value);
         };
         if (origUniform1iv) {
-          gl.uniform1iv = function (location, values) {
-            if (location && values && values.length > 0) {
+          gl.uniform1iv = function (location, values, srcOffset) {
+            var idx = srcOffset || 0;
+            if (location && values && values.length > idx) {
               var meta = locMeta.get(location);
-              if (meta) setTrackedUniformUnit(meta.program, meta.name, values[0]);
+              if (meta) setTrackedUniformUnit(meta.program, meta.name, values[idx]);
             }
-            return origUniform1iv(location, values);
+            return origUniform1iv.apply(gl, arguments);
           };
         }
         gl.useProgram = function (program) {
@@ -487,35 +574,54 @@
         gl.__fallbackTexGuardInstalled = true;
       }
 
+      function runModelOp(label, op) {
+        emit({ type: 'modelLoading', busy: true, label: label || '' });
+        try {
+          return op();
+        } finally {
+          emit({ type: 'modelLoading', busy: false, label: '' });
+        }
+      }
+
       window.MagicPoserBridge = {
         ready: function () { return Boolean(getApi()); },
+        ping: function (seq) {
+          emit({ type: 'pong', seq: Number(seq) || 0 });
+          return true;
+        },
         addModel: function (modelId, resetMorphs) {
-          var id = bodyMorphProfileIds[modelId] != null ? modelId : 'man';
-          var profile = bodyMorphProfileIds[id];
-          lastModelId = id;
-          if (typeof window.setBodyMorphProfile === 'function') window.setBodyMorphProfile(profile);
-          var ok = callApi('AddModel', [id]);
-          if (ok && resetMorphs && typeof window.setBodyPartMorphValues === 'function') {
-            window.setBodyPartMorphValues([0, 0, 0, 0, 0, 0, 0, 0, 0]);
-          }
-          if (typeof window.lockBodyMorphToSelected === 'function') window.lockBodyMorphToSelected(profile);
-          emitSelectionState();
-          return ok;
+          return runModelOp(modelId, function () {
+            var id = bodyMorphProfileIds[modelId] != null ? modelId : 'man';
+            var profile = bodyMorphProfileIds[id];
+            lastModelId = id;
+            if (typeof window.setBodyMorphProfile === 'function') window.setBodyMorphProfile(profile);
+            var ok = callApi('AddModel', [id]);
+            if (ok && resetMorphs && typeof window.setBodyPartMorphValues === 'function') {
+              window.setBodyPartMorphValues([0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            }
+            if (typeof window.lockBodyMorphToSelected === 'function') window.lockBodyMorphToSelected(profile);
+            emitSelectionState();
+            return ok;
+          });
         },
         changeModel: function (modelId) {
-          var id = bodyMorphProfileIds[modelId] != null ? modelId : 'man';
-          var profile = bodyMorphProfileIds[id];
-          lastModelId = id;
-          if (typeof window.setBodyMorphProfile === 'function') window.setBodyMorphProfile(profile);
-          var ok = callApi('ChangeModel', [id]);
-          if (typeof window.lockBodyMorphToSelected === 'function') window.lockBodyMorphToSelected(profile);
-          emitSelectionState();
-          return ok;
+          return runModelOp(modelId, function () {
+            var id = bodyMorphProfileIds[modelId] != null ? modelId : 'man';
+            var profile = bodyMorphProfileIds[id];
+            lastModelId = id;
+            if (typeof window.setBodyMorphProfile === 'function') window.setBodyMorphProfile(profile);
+            var ok = callApi('ChangeModel', [id]);
+            if (typeof window.lockBodyMorphToSelected === 'function') window.lockBodyMorphToSelected(profile);
+            emitSelectionState();
+            return ok;
+          });
         },
         addProp: function (propId) {
-          var ok = callApi('AddProp', [propId]);
-          emitSelectionState();
-          return ok;
+          return runModelOp(propId, function () {
+            var ok = callApi('AddProp', [propId]);
+            emitSelectionState();
+            return ok;
+          });
         },
         applyBodyPose: function (poseIndex) {
           return callApi('ApplyBodyPose', [Math.max(0, Math.min(24, Number(poseIndex) || 0))]);
@@ -674,10 +780,89 @@
         }
       };
 
-      emit({ type: 'progress', value: 0.04, message: 'Loading renderer scripts…' });
+      function injectIndexScript() {
+        if (indexScriptInjected) return;
+        indexScriptInjected = true;
+        armInitWatchdog('WebAssembly runtime failed to start in time.');
+        reportProgress(0.80, 'Mounting mesh assets…', 'mounting', 0, 0);
+        var script = document.createElement('script');
+        script.src = '/renderer/index.js';
+        script.async = true;
+        script.onload = function () {
+          if (typeof window.initWasmFunctions === 'function') {
+            window.initWasmFunctions();
+          }
+        };
+        script.onerror = function () {
+          clearInitWatchdog();
+          stopLoaderWorker();
+          emit({ type: 'error', reason: 'Failed to load WebAssembly renderer script.' });
+        };
+        document.body.appendChild(script);
+      }
+
+      function startWorkerPreload() {
+        window.addEventListener('beforeunload', stopLoaderWorker);
+        if (typeof Worker !== 'function') {
+          injectIndexScript();
+          return;
+        }
+        try {
+          reportProgress(0.04, 'Starting mesh loader worker…', 'worker', 0, 0);
+          armInitWatchdog('Mesh loader worker timed out.');
+          loaderWorker = new Worker('/renderer/mesh_loader_worker.js');
+          loaderWorker.onmessage = function (event) {
+            var msg = event && event.data ? event.data : {};
+            if (msg.type === 'progress') {
+              armInitWatchdog('Mesh archive download stalled.');
+              var ratio = Number(msg.value) || 0;
+              var loaded = Number(msg.loaded) || 0;
+              var total = Number(msg.total) || EXPECTED_DATA_BYTES;
+              reportProgress(
+                0.06 + 0.72 * Math.max(0, Math.min(1, ratio)),
+                formatMb(loaded) + ' / ' + formatMb(total) + ' MB',
+                'streaming',
+                loaded,
+                total
+              );
+            } else if (msg.type === 'complete' && msg.buffer) {
+              preloadedIndexData = msg.buffer;
+              stopLoaderWorker();
+              injectIndexScript();
+            } else if (msg.type === 'error') {
+              stopLoaderWorker();
+              if (msg.code === 'size_limit') {
+                clearInitWatchdog();
+                emit({ type: 'error', reason: msg.message || 'Mesh archive exceeds 250 MB limit.' });
+              } else {
+                // Fallback to direct Emscripten XHR loading once if worker stream fails
+                injectIndexScript();
+              }
+            }
+          };
+          loaderWorker.onerror = function () {
+            stopLoaderWorker();
+            injectIndexScript();
+          };
+          loaderWorker.postMessage({
+            type: 'load',
+            url: '/renderer/index.data',
+            expectedSize: EXPECTED_DATA_BYTES
+          });
+        } catch (_) {
+          stopLoaderWorker();
+          injectIndexScript();
+        }
+      }
+
+      emit({ type: 'progress', value: 0.03, stage: 'worker', message: 'Starting mesh loader worker…' });
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', startWorkerPreload, { once: true });
+      } else {
+        setTimeout(startWorkerPreload, 0);
+      }
     })();
   </script>
   <script src="/renderer/initWasmFunctions.js"></script>
-  <script src="/renderer/index.js" onload="window.initWasmFunctions && window.initWasmFunctions()"></script>
 </body>
 </html>

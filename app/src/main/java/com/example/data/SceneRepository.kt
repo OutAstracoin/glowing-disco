@@ -23,7 +23,9 @@ import com.example.model.CharacterType
 import com.example.model.ExtraLightEntity
 import com.example.model.HairStyle
 import com.example.model.HandFingerState
+import com.example.model.JointAxisLock
 import com.example.model.JointId
+import com.example.model.JointLimit
 import com.example.model.LightSettings
 import com.example.model.PbrMaterial
 import com.example.model.PropEntity
@@ -74,7 +76,7 @@ object SceneRepository {
     private const val SCENES_DIR = "scenes"
     private const val IMPORTED_MODELS_DIR = "imported_models"
     private const val IMPORTED_MANIFEST = "manifest.json"
-    private const val FORMAT_VERSION = 11 // Adds customMeshId/customName & named slot metadata
+    private const val FORMAT_VERSION = 12 // Adds IK joint locks, axis locks, and custom rotation limits
 
     private fun safeFileToken(raw: String): String =
         raw.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(64).ifBlank { "slot" }
@@ -488,7 +490,7 @@ object SceneRepository {
             val origName = entry.optString("fileName").ifBlank { entry.optString("name", "Model") }
             if (id.isBlank() || storedFile.isBlank()) continue
             val file = File(dir, storedFile)
-            if (!file.exists()) continue
+            if (!file.exists() || file.length() > ModelLoader.MAX_IMPORT_BYTES) continue
             runCatching {
                 ModelLoader.parseBytes(
                     bytes = file.readBytes(),
@@ -624,6 +626,31 @@ object SceneRepository {
         put("locked", ch.locked)
         put("pelvisOffsetY", ch.pelvisOffsetY.toDouble())
         put("joints", encodeJointMap(ch.jointRotations))
+        if (ch.lockedJoints.isNotEmpty()) {
+            put("lockedJoints", JSONArray().apply { ch.lockedJoints.forEach { put(it.name) } })
+        }
+        if (ch.jointAxisLocks.isNotEmpty()) {
+            put("jointAxisLocks", JSONObject().apply {
+                ch.jointAxisLocks.forEach { (id, lock) ->
+                    if (lock.anyLocked) {
+                        put(id.name, JSONArray().apply {
+                            put(lock.x); put(lock.y); put(lock.z)
+                        })
+                    }
+                }
+            })
+        }
+        if (ch.customJointLimits.isNotEmpty()) {
+            put("customJointLimits", JSONObject().apply {
+                ch.customJointLimits.forEach { (id, lim) ->
+                    val n = lim.normalized()
+                    put(id.name, JSONObject().apply {
+                        put("min", encodeVec3(n.min))
+                        put("max", encodeVec3(n.max))
+                    })
+                }
+            })
+        }
         put("leftHand", encodeHand(ch.leftHand))
         put("rightHand", encodeHand(ch.rightHand))
         ch.bodyShapePresetId?.let { put("shapePreset", it) }
@@ -696,6 +723,37 @@ object SceneRepository {
                 calves = pm.optDouble("calves", 0.0).toFloat()
             ).clamped()
         } ?: BodyPartMorphs()
+        val lockedJoints = HashSet<JointId>()
+        o.optJSONArray("lockedJoints")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                runCatching { JointId.valueOf(arr.optString(i)) }.getOrNull()?.let { lockedJoints.add(it) }
+            }
+        }
+        val axisLocks = HashMap<JointId, JointAxisLock>()
+        o.optJSONObject("jointAxisLocks")?.let { obj ->
+            obj.keys().forEach { key ->
+                val id = runCatching { JointId.valueOf(key) }.getOrNull() ?: return@forEach
+                val arr = obj.optJSONArray(key) ?: return@forEach
+                if (arr.length() >= 3) {
+                    val lock = JointAxisLock(
+                        x = arr.optBoolean(0, false),
+                        y = arr.optBoolean(1, false),
+                        z = arr.optBoolean(2, false)
+                    )
+                    if (lock.anyLocked) axisLocks[id] = lock
+                }
+            }
+        }
+        val customLimits = HashMap<JointId, JointLimit>()
+        o.optJSONObject("customJointLimits")?.let { obj ->
+            obj.keys().forEach { key ->
+                val id = runCatching { JointId.valueOf(key) }.getOrNull() ?: return@forEach
+                val limObj = obj.optJSONObject(key) ?: return@forEach
+                val minArr = limObj.optJSONArray("min") ?: return@forEach
+                val maxArr = limObj.optJSONArray("max") ?: return@forEach
+                customLimits[id] = JointLimit(decodeVec3(minArr), decodeVec3(maxArr)).normalized()
+            }
+        }
         return CharacterEntity(
             id = o.optString("id", "char_${System.nanoTime()}"),
             type = type,
@@ -708,6 +766,9 @@ object SceneRepository {
             locked = o.optBoolean("locked", false),
             pelvisOffsetY = o.optDouble("pelvisOffsetY", 0.0).toFloat(),
             jointRotations = decodeJointMap(o.optJSONObject("joints")),
+            lockedJoints = lockedJoints,
+            jointAxisLocks = axisLocks,
+            customJointLimits = customLimits,
             leftHand = decodeHand(o.optJSONObject("leftHand")),
             rightHand = decodeHand(o.optJSONObject("rightHand")),
             bodyShapePresetId = o.optString("shapePreset").takeIf { it.isNotBlank() },

@@ -134,11 +134,18 @@ function initWasmFunctions() {
   let bodyMorphActiveProgram = null;
   const bodyMorphLocations = new WeakMap();
   const contourPrograms = new WeakMap();
+  const morphScaleCache = new WeakMap();
+  const morphBoneCache = new WeakMap();
   // Vertex buffer byte lengths from the six bundled character meshes.
   const profileBySize = new Map([
     [822172, 0], [971308, 1], [985816, 2], [1097616, 3], [1929148, 4], [967772, 5],
   ]);
   const meshProfiles = new WeakMap();
+  function nowFrameTime() {
+    return (document.timeline && document.timeline.currentTime != null)
+      ? document.timeline.currentTime
+      : (typeof performance !== "undefined" ? Math.floor(performance.now() / 16) : 0);
+  }
   function meshProfile(gl, program) {
     const position = gl.getAttribLocation(program, "inPosition");
     if (position < 0) return null;
@@ -158,7 +165,7 @@ function initWasmFunctions() {
   const characterRoots = new Map();
   let sceneFrame;
   function recordCharacter(gl, program, signature) {
-    const frame = document.timeline.currentTime;
+    const frame = nowFrameTime();
     if (frame !== sceneFrame) {
       characterRoots.clear();
       sceneFrame = frame;
@@ -166,7 +173,23 @@ function initWasmFunctions() {
     if (!signature) return;
     const key = signature.join(",");
     if (characterRoots.has(key) || meshProfile(gl, program) === null) return;
-    const scale = gl.getUniform(program, bodyMorphLocations.get(program).scale);
+    const locs = bodyMorphLocations.get(program);
+    let scale;
+    if (typeof GL !== "undefined" && GL.programInfos && GL.uniforms) {
+      const uniforms = GL.programInfos[program.name]?.uniforms;
+      const wsLoc = uniforms?.worldScale && GL.uniforms[uniforms.worldScale[1]];
+      if (wsLoc && morphScaleCache.has(wsLoc)) {
+        scale = morphScaleCache.get(wsLoc);
+      }
+    }
+    if (scale === undefined) {
+      scale = (locs && locs.scale && morphScaleCache.has(locs.scale))
+        ? morphScaleCache.get(locs.scale)
+        : ((locs && locs.scale) ? (gl.getUniform(program, locs.scale) || 1) : 1);
+      if (locs && locs.scale && !morphScaleCache.has(locs.scale)) {
+        morphScaleCache.set(locs.scale, scale);
+      }
+    }
     // Transform the mid-body point (0, 10, 0) by the root dual quaternion.
     const [w, x, y, z, dw, dx, dy, dz] = signature;
     characterRoots.set(key, {
@@ -188,7 +211,7 @@ function initWasmFunctions() {
   let selectedIsTarget = false;
   window.isSelectedMorphTarget = () => selectedIsTarget || bodyMorphLockRequested;
   const applyBodyMorphForDraw = (gl, program) => {
-    const signature = bodyMorphRootSignature(gl, program, bodyMorphLocations);
+    const signature = bodyMorphRootSignature(gl, program, bodyMorphLocations, morphBoneCache);
     recordCharacter(gl, program, signature);
     if (!signature) return;
     const isContour = isBodyMorphContourProgram(gl, program, contourPrograms);
@@ -233,18 +256,19 @@ function initWasmFunctions() {
     const gl = Module.ctx;
     if (!gl) return false;
     if (gl.__bodyMorphBridgeInstalled) return true;
-    const bindContacts = createMorphContacts(gl);
+    const bindContacts = createMorphContacts(gl, morphBoneCache, morphScaleCache);
 
+    bodyMorphActiveProgram = gl.getParameter(gl.CURRENT_PROGRAM) || null;
     const originalUseProgram = gl.useProgram.bind(gl);
     gl.useProgram = function (program) {
-      bodyMorphActiveProgram = program;
+      bodyMorphActiveProgram = program || null;
       originalUseProgram(program);
     };
     for (const method of ["drawArrays", "drawElements", "drawArraysInstanced", "drawElementsInstanced"]) {
       if (typeof gl[method] !== "function") continue;
       const originalDraw = gl[method].bind(gl);
       gl[method] = function (...args) {
-        const program = gl.getParameter(gl.CURRENT_PROGRAM) || bodyMorphActiveProgram;
+        const program = bodyMorphActiveProgram;
         const body = program && applyBodyMorphForDraw(gl, program);
         const contacts = body && bindContacts(program, bodyMorphLocations.get(program), body.enabled, body.profile);
         try {
@@ -265,11 +289,14 @@ function initWasmFunctions() {
   var canvas = document.getElementById("canvas");
   // canvas.onresize = function() {
   window.onresize = function () {
-    // window.wasm.Resize(canvas.width, canvas.height);
-    canvas.width = window.innerWidth;
-    canvas.height = window.innerHeight;
-    if (window.wasmReady) {
-      window.wasm.Resize(window.innerWidth, window.innerHeight);
+    const w = Math.max(1, Math.floor(window.innerWidth));
+    const h = Math.max(1, Math.floor(window.innerHeight));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+      if (window.wasmReady && window.wasm && typeof window.wasm.Resize === "function") {
+        window.wasm.Resize(w, h);
+      }
     }
   };
   window.initBodyMorphShaderBridge();
@@ -821,10 +848,11 @@ function updateMorphContacts(mesh) {
   }
 }
 
-function createMorphContacts(gl) {
+function createMorphContacts(gl, boneCache, scaleCache) {
   const meshes = new WeakMap();
-  const uploads = new WeakMap();
-  // Save the two bone palettes before Emscripten reuses the heap view.
+  const uploads = boneCache || new WeakMap();
+  const scales = scaleCache || new WeakMap();
+  // Save the two bone palettes and worldScale before Emscripten reuses the heap view.
   // Reading hundreds of individual uniforms back would stall every draw.
   const uniform4fv = gl.uniform4fv.bind(gl);
   gl.uniform4fv = function (location, data, offset = 0, length = 0) {
@@ -839,6 +867,11 @@ function createMorphContacts(gl) {
     }
     return uniform4fv(...arguments);
   };
+  const uniform1f = gl.uniform1f.bind(gl);
+  gl.uniform1f = function (location, value) {
+    if (location) scales.set(location, value);
+    return uniform1f(location, value);
+  };
 
   function matches(a, b) {
     if (a?.length !== b.length) return false;
@@ -847,6 +880,18 @@ function createMorphContacts(gl) {
   }
 
   return function bindContacts(program, locations, morphing, profile) {
+    if (window.disableHeavyMorphContacts) {
+      // Zero-readback fast path for mobile/WebView: bind neutral quaternion (0,0,0,1),
+      // zero pose correction (0,0,0), and zero contact gap (0,0,0,0) as constant
+      // vertex attributes so all GPU body morph sliders stay responsive without stalling.
+      gl.disableVertexAttribArray(5);
+      gl.vertexAttrib4f(5, 0, 0, 0, 1);
+      gl.disableVertexAttribArray(6);
+      gl.vertexAttrib3f(6, 0, 0, 0);
+      gl.disableVertexAttribArray(7);
+      gl.vertexAttrib4f(7, 0, 0, 0, 0);
+      return false;
+    }
     const uniforms = GL.programInfos[program.name]?.uniforms;
     if (!uniforms?.boneTransforms1 || !uniforms.boneTransforms2) return false;
     const rotations = uploads.get(GL.uniforms[uniforms.boneTransforms1[1]]);
@@ -865,7 +910,9 @@ function createMorphContacts(gl) {
     }
     // Characters can share their native vertex buffer. Reuse an old
     // slot only after it has gone unused for a complete rendered frame.
-    const now = document.timeline.currentTime;
+    const now = (document.timeline && document.timeline.currentTime != null)
+      ? document.timeline.currentTime
+      : (typeof performance !== "undefined" ? Math.floor(performance.now() / 16) : 0);
     if (mesh.frame !== now) {
       mesh.previousFrame = mesh.frame;
       mesh.frame = now;
@@ -922,7 +969,7 @@ function createMorphContacts(gl) {
   };
 }
 
-function bodyMorphRootSignature(gl, program, locations) {
+function bodyMorphRootSignature(gl, program, locations, boneCache) {
   let uniformLocations = locations.get(program);
   if (uniformLocations === undefined) {
     uniformLocations = {
@@ -938,6 +985,18 @@ function bodyMorphRootSignature(gl, program, locations) {
     locations.set(program, uniformLocations);
   }
   if (uniformLocations.rootRotation === null || uniformLocations.rootTranslation === null) return null;
+  // Prefer zero-stall JS-cached bone palette uploaded by gl.uniform4fv before calling gl.getUniform.
+  if (boneCache && typeof GL !== "undefined" && GL.programInfos && GL.uniforms) {
+    const uniforms = GL.programInfos[program.name]?.uniforms;
+    const rotArr = uniforms?.boneTransforms1 && boneCache.get(GL.uniforms[uniforms.boneTransforms1[1]]);
+    const transArr = uniforms?.boneTransforms2 && boneCache.get(GL.uniforms[uniforms.boneTransforms2[1]]);
+    if (rotArr && transArr && rotArr.length >= 4 && transArr.length >= 4) {
+      return [
+        rotArr[0], rotArr[1], rotArr[2], rotArr[3],
+        transArr[0], transArr[1], transArr[2], transArr[3],
+      ];
+    }
+  }
   const rotation = gl.getUniform(program, uniformLocations.rootRotation);
   const translation = gl.getUniform(program, uniformLocations.rootTranslation);
   if (!rotation || !translation) return null;

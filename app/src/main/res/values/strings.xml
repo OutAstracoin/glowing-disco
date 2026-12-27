@@ -33,4 +33,7 @@
     <string name="cd_delete_scene">Delete scene</string>
     <string name="cd_load_scene">Load scene</string>
     <string name="cd_wasm_mesh_view">Switch to WASM mesh renderer view</string>
+    <string name="cd_lock_joint">Lock joint for IK</string>
+    <string name="cd_unlock_joint">Unlock joint for IK</string>
+    <string name="cd_rotation_limits">Toggle custom rotation limits</string>
 </resources>

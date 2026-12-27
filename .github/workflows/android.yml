@@ -1,4 +1,3 @@
-
 name: Android CI
 
 on:
@@ -27,28 +26,26 @@ jobs:
       - name: Generate Android debug keystore
         shell: bash
         run: |
-          mkdir -p "$HOME/.android"
-          rm -f "$HOME/.android/debug.keystore"
-
-          keytool -genkeypair \
-            -v \
-            -keystore "$HOME/.android/debug.keystore" \
-            -storetype JKS \
-            -storepass android \
-            -alias AndroidDebugKey \
-            -keypass android \
-            -keyalg RSA \
-            -keysize 4096 \
-            -validity 10000 \
-            -dname "CN=Abhishek Dubey, OU=DSCBVPPUNE, O=Google, L=Pune, ST=Maharashtra, C=IN" \
-            -noprompt
+          if [ ! -f ./debug.keystore ]; then
+            keytool -genkeypair \
+              -keystore ./debug.keystore \
+              -storetype PKCS12 \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 4096 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US" \
+              -noprompt
+          fi
 
       - name: Display debug keystore SHA-1
         shell: bash
         run: |
           keytool -list -v \
-            -keystore "$HOME/.android/debug.keystore" \
-            -alias AndroidDebugKey \
+            -keystore ./debug.keystore \
+            -alias androiddebugkey \
             -storepass android
 
       - name: Grant execute permission for Gradle
@@ -58,7 +55,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Build Android application
-        run: ./gradlew build assembleDebug
+        run: ./gradlew build
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7.0.2

@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import java.util.Locale
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -226,7 +227,7 @@ fun CameraControlPanel(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("camera_preset_${option.preset.name.lowercase()}")
+                        .testTag("camera_preset_${option.preset.name.lowercase(Locale.ROOT)}")
                         .clip(RoundedCornerShape(10.dp))
                         .clickable { onSelectPreset(option.preset, null) }
                 ) {

@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.graphics.Color as AndroidColor
+import java.util.Locale
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -269,7 +270,7 @@ fun BrightnessMenuContent(
                             ),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .testTag("tod_${preset.name.lowercase()}")
+                                .testTag("tod_${preset.name.lowercase(Locale.ROOT)}")
                         ) {
                             Text(preset.label, style = MaterialTheme.typography.labelSmall)
                         }
@@ -523,7 +524,7 @@ fun BrightnessMenuContent(
                                     border = BorderStroke(1.dp, StudioCyan),
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
-                                        .testTag("add_light_${lType.name.lowercase()}")
+                                        .testTag("add_light_${lType.name.lowercase(Locale.ROOT)}")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Add,

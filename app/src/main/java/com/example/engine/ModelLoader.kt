@@ -12,6 +12,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 import java.util.UUID
 import java.util.zip.Inflater
 import kotlin.math.abs
@@ -77,21 +78,34 @@ object ModelLoader {
     private const val GLB_CHUNK_JSON = 0x4E4F534A // "JSON" LE
     private const val GLB_CHUNK_BIN = 0x004E4942 // "BIN\0" LE
 
-    private const val MAX_IMPORT_BYTES = 48L * 1024L * 1024L
+    const val MAX_IMPORT_MB = 250
+    const val MAX_IMPORT_BYTES = MAX_IMPORT_MB * 1L * 1024L * 1024L
+    private const val STREAM_BUFFER_BYTES = 64 * 1024
 
-    fun readUriBytes(context: Context, uri: Uri): Result<Pair<String, ByteArray>> = runCatching {
+    fun readUriBytes(context: Context, uri: Uri, remaining: Int? = null): Result<Pair<String, ByteArray>> = runCatching {
         val resolver = context.contentResolver
         val rawName = queryDisplayName(context, uri) ?: "Imported_Model"
+        val limit = remaining ?: ImportBundle.selectionLimit(rawName)
+        val limitMessage = if (remaining == null) "File exceeds ${limit / (1024 * 1024)} MB limit."
+            else "Selection exceeds 48 MB."
+        val reportedSize = queryFileSize(context, uri)
+        if (reportedSize != null && reportedSize > limit) {
+            throw IllegalArgumentException(limitMessage)
+        }
+        val initialCapacity = when {
+            reportedSize != null && reportedSize in 1..limit -> reportedSize.toInt()
+            else -> 64 * 1024
+        }
         val bytes = resolver.openInputStream(uri)?.use { input ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(16 * 1024)
+            val out = ByteArrayOutputStream(initialCapacity)
+            val buf = ByteArray(STREAM_BUFFER_BYTES)
             var total = 0L
             while (true) {
                 val read = input.read(buf)
                 if (read <= 0) break
                 total += read
-                if (total > MAX_IMPORT_BYTES) {
-                    throw IllegalArgumentException("File exceeds 48 MB limit.")
+                if (total > limit) {
+                    throw IllegalArgumentException(limitMessage)
                 }
                 out.write(buf, 0, read)
             }
@@ -125,7 +139,7 @@ object ModelLoader {
             }
             for (entry in entries) {
                 val childPath = if (dirPath.isEmpty()) entry else "$dirPath/$entry"
-                val ext = entry.substringAfterLast('.', "").lowercase()
+                val ext = entry.substringAfterLast('.', "").lowercase(Locale.ROOT)
                 val subEntries = try {
                     assetManager.list(childPath)
                 } catch (_: Exception) {
@@ -136,15 +150,15 @@ object ModelLoader {
                 } else if (ext == "glb" || ext == "fbx") {
                     runCatching {
                         assetManager.open(childPath).use { input ->
-                            val out = ByteArrayOutputStream()
-                            val buf = ByteArray(16 * 1024)
+                            val out = ByteArrayOutputStream(64 * 1024)
+                            val buf = ByteArray(STREAM_BUFFER_BYTES)
                             var total = 0L
                             while (true) {
                                 val read = input.read(buf)
                                 if (read <= 0) break
                                 total += read
                                 if (total > MAX_IMPORT_BYTES) {
-                                    throw IllegalArgumentException("\"$entry\" exceeds 48 MB limit.")
+                                    throw IllegalArgumentException("\"$entry\" exceeds $MAX_IMPORT_MB MB limit.")
                                 }
                                 out.write(buf, 0, read)
                             }
@@ -194,7 +208,7 @@ object ModelLoader {
         val bytes = bundle.bytes
         val fileName = bundle.primary.substringAfterLast('/')
         val cleanName = fileName.substringBeforeLast('.').ifBlank { fileName }
-        val ext = fileName.substringAfterLast('.', "").lowercase()
+        val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
 
         val format: ModelFormat
         val built: RawMeshBuilder = when {
@@ -263,6 +277,19 @@ object ModelLoader {
             }
         } catch (_: Exception) {
             uri.lastPathSegment
+        }
+    }
+
+    private fun queryFileSize(context: Context, uri: Uri): Long? {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0 && !cursor.isNull(idx)) cursor.getLong(idx) else null
+                } else null
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -1894,7 +1921,8 @@ object ModelLoader {
 
         fun add(value: Float) {
             if (size == data.size) {
-                data = data.copyOf(data.size * 2)
+                val grow = if (data.size > (1 shl 20)) data.size + (data.size ushr 1) else data.size * 2
+                data = data.copyOf(grow.coerceAtLeast(size + 1))
             }
             data[size++] = value
         }
@@ -1909,7 +1937,8 @@ object ModelLoader {
 
         fun add(value: Int) {
             if (size == data.size) {
-                data = data.copyOf(data.size * 2)
+                val grow = if (data.size > (1 shl 20)) data.size + (data.size ushr 1) else data.size * 2
+                data = data.copyOf(grow.coerceAtLeast(size + 1))
             }
             data[size++] = value
         }

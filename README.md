@@ -25,7 +25,7 @@ The controls follow [magicpose-rebuild](https://github.com/commummy83-blip/magic
 
 ## Import and export
 
-Use **Import → Choose files** or drop files into the viewport. For a model with external resources, select the model and companions together or use a ZIP that preserves the relative paths. Each ZIP loads one primary model. Put separate models in separate archives. The picker can open multiple ZIPs together. The limit is 48 MB for the selection and 48 MB for expanded ZIP contents.
+Use **Import → Choose files** or drop files into the viewport. For a model with external resources, select the model and companions together or use a ZIP that preserves the relative paths. Each ZIP loads one primary model. Put separate models in separate archives. The picker can open multiple ZIPs together. A standalone GLB or FBX can be up to 250 MB. Other selections and expanded ZIP contents are limited to 48 MB.
 
 | Input | What to include |
 | --- | --- |

@@ -597,7 +597,7 @@ class PoserGLRenderer(
         if (uShadowsEnabledLoc >= 0) {
             GLES30.glUniform1f(uShadowsEnabledLoc, if (useShadowMap) 1f else 0f)
         }
-        if (uShadowMapLoc >= 0) {
+        if (uShadowMapLoc >= 0 && shadowTex != 0) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, shadowTex)
             GLES30.glUniform1i(uShadowMapLoc, 1)
@@ -1203,19 +1203,33 @@ class PoserGLRenderer(
                 val isSelected = state.selectedEntityId == handle.entityId &&
                     state.selectedJoint == handle.jointId
 
+                val isJointLocked = handle.jointId in ch.lockedJoints
+                val hasPartialConstraint = !isJointLocked && (
+                    ch.jointAxisLocks[handle.jointId]?.anyLocked == true ||
+                        ch.customJointLimits.containsKey(handle.jointId)
+                    )
+
                 val r = handle.radius * distScale * when {
                     isDragging -> 1.42f
                     isSelected -> 1.22f
+                    isJointLocked -> 1.12f
                     else -> 1.0f
                 }
 
-                // Dark crisp outer rim sphere so handles stand out against bright backgrounds
+                // Dark crisp outer rim sphere (reddish-amber halo for locked pins)
+                val rimColor = when {
+                    isJointLocked -> RgbColor(0.95f, 0.28f, 0.26f)
+                    hasPartialConstraint -> RgbColor(0.98f, 0.72f, 0.18f)
+                    else -> RgbColor(0.06f, 0.08f, 0.12f)
+                }
+                val rimScale = if (isJointLocked) 2.75f else if (hasPartialConstraint) 2.55f else 2.35f
                 var rimM = Math3D.translate(Math3D.identity(), handle.worldPos.x, handle.worldPos.y, handle.worldPos.z)
-                rimM = Math3D.scale(rimM, r * 2.35f, r * 2.35f, r * 2.35f)
-                drawMeshUnlit(sphereMesh, rimM, RgbColor(0.06f, 0.08f, 0.12f))
+                rimM = Math3D.scale(rimM, r * rimScale, r * rimScale, r * rimScale)
+                drawMeshUnlit(sphereMesh, rimM, rimColor)
 
                 val col = when {
                     ch.locked -> RgbColor(0.62f, 0.48f, 0.26f)
+                    isJointLocked -> RgbColor(0.96f, 0.36f, 0.34f)
                     isDragging -> RgbColor(1.00f, 0.95f, 0.30f)
                     isSelected -> RgbColor(0.98f, 0.78f, 0.24f)
                     handle.jointId == JointId.PELVIS -> RgbColor(0.22f, 0.92f, 0.64f)
